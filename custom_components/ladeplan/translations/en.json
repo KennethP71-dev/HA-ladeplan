@@ -15,7 +15,8 @@
           "efficiency": "Charging efficiency",
           "notify_service": "Notify when plugged in (optional)",
           "soc_sensor": "Car battery sensor (optional)",
-          "limit_sensor": "Car charge limit (optional)"
+          "limit_sensor": "Car charge limit (optional)",
+          "power_sensors": "Power per phase (optional)"
         },
         "data_description": {
           "price_entities": "Sensors with today's and tomorrow's prices (prices attribute).",
@@ -28,7 +29,8 @@
           "efficiency": "Share of energy that ends up in the battery.",
           "notify_service": "E.g. notify.mobile_app_iphone.",
           "soc_sensor": "State of charge in % from the car. Used instead of the slider when updated.",
-          "limit_sensor": "The car's own charge limit in %. Shown in the panel with a warning if the target is higher."
+          "limit_sensor": "The car's own charge limit in %. Shown in the panel with a warning if the target is higher.",
+          "power_sensors": "Power sensors for the charger, L1, L2, L3 – or one total. Shows charging speed and number of phases."
         }
       }
     },
@@ -51,7 +53,8 @@
           "efficiency": "Charging efficiency",
           "notify_service": "Notify when plugged in (optional)",
           "soc_sensor": "Car battery sensor (optional)",
-          "limit_sensor": "Car charge limit (optional)"
+          "limit_sensor": "Car charge limit (optional)",
+          "power_sensors": "Power per phase (optional)"
         },
         "data_description": {
           "price_entities": "Sensors with today's and tomorrow's prices (prices attribute).",
@@ -64,7 +67,8 @@
           "efficiency": "Share of energy that ends up in the battery.",
           "notify_service": "E.g. notify.mobile_app_iphone.",
           "soc_sensor": "State of charge in % from the car. Used instead of the slider when updated.",
-          "limit_sensor": "The car's own charge limit in %. Shown in the panel with a warning if the target is higher."
+          "limit_sensor": "The car's own charge limit in %. Shown in the panel with a warning if the target is higher.",
+          "power_sensors": "Power sensors for the charger, L1, L2, L3 – or one total. Shows charging speed and number of phases."
         }
       }
     }

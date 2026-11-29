@@ -15,7 +15,8 @@
           "efficiency": "Ladeeffektivitet",
           "notify_service": "Besked når bilen sættes i (valgfri)",
           "soc_sensor": "Bilens batteri-sensor (valgfri)",
-          "limit_sensor": "Bilens ladegrænse (valgfri)"
+          "limit_sensor": "Bilens ladegrænse (valgfri)",
+          "power_sensors": "Effekt pr. fase (valgfri)"
         },
         "data_description": {
           "price_entities": "Sensorer med dagens og morgendagens priser (attributten prices). Strømligning: nuværende pris og 'tomorrow available'.",
@@ -28,7 +29,8 @@
           "efficiency": "Andel af strømmen, der ender i batteriet.",
           "notify_service": "Fx notify.mobile_app_iphone. Tom = ingen besked.",
           "soc_sensor": "Batteriniveau i % fra bilen, fx via VW EU Data Act. Bruges i stedet for skyderen, når den er opdateret.",
-          "limit_sensor": "Ladegrænsen i bilen i %. Vises i panelet, og der advares, hvis målet er højere."
+          "limit_sensor": "Ladegrænsen i bilen i %. Vises i panelet, og der advares, hvis målet er højere.",
+          "power_sensors": "Effekt-sensorer for laderen i rækkefølgen L1, L2, L3 – eller én samlet. Viser ladehastighed og antal faser."
         }
       }
     },
@@ -51,7 +53,8 @@
           "efficiency": "Ladeeffektivitet",
           "notify_service": "Besked når bilen sættes i (valgfri)",
           "soc_sensor": "Bilens batteri-sensor (valgfri)",
-          "limit_sensor": "Bilens ladegrænse (valgfri)"
+          "limit_sensor": "Bilens ladegrænse (valgfri)",
+          "power_sensors": "Effekt pr. fase (valgfri)"
         },
         "data_description": {
           "price_entities": "Sensorer med dagens og morgendagens priser (attributten prices). Strømligning: nuværende pris og 'tomorrow available'.",
@@ -64,7 +67,8 @@
           "efficiency": "Andel af strømmen, der ender i batteriet.",
           "notify_service": "Fx notify.mobile_app_iphone. Tom = ingen besked.",
           "soc_sensor": "Batteriniveau i % fra bilen, fx via VW EU Data Act. Bruges i stedet for skyderen, når den er opdateret.",
-          "limit_sensor": "Ladegrænsen i bilen i %. Vises i panelet, og der advares, hvis målet er højere."
+          "limit_sensor": "Ladegrænsen i bilen i %. Vises i panelet, og der advares, hvis målet er højere.",
+          "power_sensors": "Effekt-sensorer for laderen i rækkefølgen L1, L2, L3 – eller én samlet. Viser ladehastighed og antal faser."
         }
       }
     }
