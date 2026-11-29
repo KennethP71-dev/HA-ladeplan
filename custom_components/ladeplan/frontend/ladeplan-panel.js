@@ -1,0 +1,335 @@
+// Ladeplan – panel til Home Assistant. Ren web component uden afhængigheder.
+
+const MODES = [
+  { key: "smart", label: "Smart", icon: "mdi:auto-fix" },
+  { key: "lad_nu", label: "Lad nu", icon: "mdi:lightning-bolt" },
+  { key: "fra", label: "Fra", icon: "mdi:pause" },
+];
+const SOURCE_LABEL = { hverdag: "Hverdagsregel", weekend: "Weekendregel", engang: "Kun næste ladning" };
+
+const fmtTime = (iso) =>
+  new Date(iso).toLocaleTimeString("da-DK", { hour: "2-digit", minute: "2-digit" });
+const fmtDay = (iso) => {
+  const d = new Date(iso);
+  const now = new Date();
+  const tom = new Date(now); tom.setDate(now.getDate() + 1);
+  if (d.toDateString() === now.toDateString()) return "i dag";
+  if (d.toDateString() === tom.toDateString()) return "i morgen";
+  return d.toLocaleDateString("da-DK", { weekday: "long" });
+};
+const kr = (v) => `${Math.round(v)} kr`;
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+class LadeplanPanel extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+    this._data = null;
+    this._unsub = null;
+    this._busy = false;
+    this._draftSoc = null;
+    this._pending = false;
+  }
+
+  set hass(hass) {
+    const first = !this._hass;
+    this._hass = hass;
+    if (first) this._connect();
+    if (this._menu) { this._menu.hass = hass; }
+  }
+  set narrow(v) { this._narrow = v; if (this._menu) this._menu.narrow = v; }
+  set panel(_p) {}
+
+  async _connect() {
+    try {
+      this._unsub = await this._hass.connection.subscribeMessage(
+        (msg) => { this._data = msg; this._render(); },
+        { type: "ladeplan/subscribe" }
+      );
+    } catch (e) {
+      this._error = e.message || String(e);
+      this._render();
+    }
+  }
+
+  disconnectedCallback() {
+    if (this._unsub) { this._unsub(); this._unsub = null; }
+  }
+  connectedCallback() {
+    if (this._hass && !this._unsub) this._connect();
+  }
+
+  async _send(payload) {
+    try {
+      this._data = await this._hass.callWS({ type: "ladeplan/update", ...payload });
+    } catch (e) {
+      this._toast(e.message || "Kunne ikke gemme");
+    }
+    this._pending = false;
+    this._render(true);
+  }
+
+  _toast(message) {
+    this.dispatchEvent(new CustomEvent("hass-notification", { detail: { message }, bubbles: true, composed: true }));
+  }
+
+  // Undgå at tegne om, mens brugeren trækker i en skyder eller skriver i et felt
+  _interacting() {
+    const a = this.shadowRoot.activeElement;
+    return this._busy || (a && (a.tagName === "INPUT"));
+  }
+
+  _render(force = false) {
+    if (!force && this._interacting()) { this._pending = true; return; }
+    const root = this.shadowRoot;
+    if (this._error) { root.innerHTML = `${STYLE}<div class="wrap"><div class="card">${esc(this._error)}</div></div>`; return; }
+    const d = this._data;
+    if (!d) { root.innerHTML = `${STYLE}${this._toolbar()}<div class="wrap"><div class="card muted">Henter ladeplan…</div></div>`; this._wireMenu(); return; }
+
+    root.innerHTML = `${STYLE}${this._toolbar()}<div class="wrap">
+      ${this._hero(d)}
+      ${this._modes(d)}
+      ${this._planCard(d)}
+      ${this._onceCard(d)}
+      ${this._rulesCard(d)}
+      <div class="foot">Batteri ${d.capacity} kWh · ${d.power} kW ·
+        <a href="/config/integrations/integration/ladeplan">Indstillinger</a></div>
+    </div>`;
+    this._wireMenu();
+    this._wire();
+  }
+
+  _toolbar() {
+    return `<div class="toolbar"><span id="menu"></span><div class="title">Ladeplan</div></div>`;
+  }
+  _wireMenu() {
+    const holder = this.shadowRoot.getElementById("menu");
+    if (!holder) return;
+    if (!this._menu) this._menu = document.createElement("ha-menu-button");
+    this._menu.hass = this._hass;
+    this._menu.narrow = this._narrow;
+    holder.appendChild(this._menu);
+  }
+
+  _hero(d) {
+    const soc = this._draftSoc ?? Math.round(d.soc);
+    const target = d.plan ? d.plan.target : 80;
+    const tone = d.status === "lader" || d.status === "lad_nu" ? "on" : d.plugged ? "idle" : "off";
+    const ask = d.plugged && d.needs_soc;
+    const setAt = d.soc_set_at ? `angivet ${fmtDay(d.soc_set_at)} ${fmtTime(d.soc_set_at)}` : "ikke angivet endnu";
+    return `<div class="card hero ${ask ? "ask" : ""}">
+      <div class="row between">
+        <div>
+          <div class="big">${soc}<span class="unit">%</span></div>
+          <div class="status ${tone}"><ha-icon icon="${d.plugged ? "mdi:power-plug" : "mdi:power-plug-off"}"></ha-icon>${esc(d.status_label)}</div>
+        </div>
+        <ha-icon class="car" icon="mdi:car-electric"></ha-icon>
+      </div>
+      <div class="battery"><div class="fill ${tone}" style="width:${soc}%"></div><div class="target" style="left:${target}%" title="Mål ${target} %"></div></div>
+      ${ask ? `<div class="ask-text">Bilen er sat i. Hvor meget strøm er der på?</div>` : ""}
+      <div class="row gap">
+        <input id="soc" type="range" min="0" max="100" step="1" value="${soc}" aria-label="Batteri nu">
+        <button id="soc-save" class="${ask ? "primary" : ""}">${ask ? "Gem" : "Ret"}</button>
+      </div>
+      <div class="muted small">Anslået ud fra ladningen · ${setAt}</div>
+    </div>`;
+  }
+
+  _modes(d) {
+    return `<div class="seg">${MODES.map((m) => `
+      <button class="${d.mode === m.key ? "sel" : ""}" data-mode="${m.key}">
+        <ha-icon icon="${m.icon}"></ha-icon><span>${m.label}</span></button>`).join("")}</div>`;
+  }
+
+  _planCard(d) {
+    const p = d.plan;
+    if (!p) return "";
+    let main, sub;
+    if (d.mode === "fra") { main = "Slået fra"; sub = "Laderen lader ikke, før du vælger Smart eller Lad nu."; }
+    else if (d.mode === "lad_nu") { main = "Lader med det samme"; sub = "Skifter tilbage til Smart, når kablet tages ud."; }
+    else if (p.full) { main = `Når ${p.target} %`; sub = "Der skal ikke lades mere før næste deadline."; }
+    else if (p.waiting) { main = "Venter på priser"; sub = "Planen lægges, når morgendagens priser kommer (ca. kl. 13)."; }
+    else if (p.segments.length) {
+      main = p.segments.map(([a, b]) => `${fmtTime(a)}–${fmtTime(b)}`).join(", ");
+      sub = `${p.energy} kWh · ca. ${kr(p.cost)}${p.savings >= 1 ? ` · sparer ${kr(p.savings)}` : ""}`;
+    } else { main = "Ingen ladning planlagt"; sub = ""; }
+
+    const notes = [];
+    if (p.preliminary && !p.waiting && d.mode === "smart") notes.push("Foreløbig – ikke alle priser er kendt endnu.");
+    if (p.cannot_reach && d.mode === "smart") notes.push("Tiden er for kort til at nå målet. Der lades hele vejen.");
+
+    return `<div class="card">
+      <div class="row between"><div class="h">Næste ladning</div><div class="chip">${SOURCE_LABEL[p.source] || ""}</div></div>
+      <div class="main">${main}</div>
+      <div class="muted">${sub}</div>
+      <div class="muted">Klar ${fmtDay(p.deadline)} kl. ${fmtTime(p.deadline)} med ${p.target} %</div>
+      ${notes.map((n) => `<div class="note">${n}</div>`).join("")}
+      ${this._chart(d)}
+    </div>`;
+  }
+
+  _chart(d) {
+    const prices = d.prices || [];
+    if (!prices.length || !d.plan) return "";
+    const now = new Date(d.now).getTime();
+    const dl = new Date(d.plan.deadline).getTime();
+    const list = prices.filter((x) => new Date(x.s).getTime() + 15 * 60e3 > now);
+    if (!list.length) return "";
+    const segs = (d.plan.segments || []).map(([a, b]) => [new Date(a).getTime(), new Date(b).getTime()]);
+    const max = Math.max(...list.map((x) => x.p)), min = Math.min(...list.map((x) => x.p));
+    const W = 340, H = 90, bw = W / list.length;
+    const y = (p) => H - 10 - ((p - min * 0.9) / (max - min * 0.9 || 1)) * (H - 22);
+    let bars = "", labels = "", lastHour = null;
+    list.forEach((x, i) => {
+      const t = new Date(x.s).getTime();
+      const on = segs.some(([a, b]) => t + 7.5 * 60e3 > a && t < b);
+      const after = t >= dl;
+      const cls = on ? "bar on" : after ? "bar after" : x.f ? "bar fc" : "bar";
+      bars += `<rect class="${cls}" x="${(i * bw + 0.5).toFixed(1)}" y="${y(x.p).toFixed(1)}" width="${Math.max(1, bw - 1).toFixed(1)}" height="${(H - 10 - y(x.p)).toFixed(1)}" rx="1"><title>${fmtTime(x.s)}: ${x.p.toFixed(2)} kr/kWh</title></rect>`;
+      const h = new Date(x.s).getHours();
+      if (new Date(x.s).getMinutes() === 0 && h % 3 === 0 && h !== lastHour) {
+        labels += `<text x="${(i * bw).toFixed(1)}" y="${H + 2}" class="lbl">${String(h).padStart(2, "0")}</text>`;
+        lastHour = h;
+      }
+    });
+    const start = new Date(list[0].s).getTime();
+    const span = list.length * 15 * 60e3;
+    const xOf = (t) => ((t - start) / span) * W;
+    const xd = xOf(dl);
+    const flag = xd > 0 && xd <= W ? `<line x1="${xd}" x2="${xd}" y1="4" y2="${H - 10}" class="dl"/><text x="${Math.min(xd + 3, W - 26)}" y="12" class="lbl">klar</text>` : "";
+    const xn = xOf(now);
+    const nowLine = xn >= 0 ? `<line x1="${xn}" x2="${xn}" y1="4" y2="${H - 10}" class="nowl"/>` : "";
+    return `<svg viewBox="0 -2 ${W} ${H + 8}" class="chart" role="img" aria-label="Elpriser frem til deadline">${bars}${nowLine}${flag}${labels}</svg>
+      <div class="legend"><span><i class="sw on"></i>Lader</span><span><i class="sw"></i>Pris</span><span class="muted small">${min.toFixed(2)}–${max.toFixed(2)} kr/kWh</span></div>`;
+  }
+
+  _onceCard(d) {
+    const o = d.once;
+    return `<div class="card">
+      <div class="row between">
+        <div><div class="h">Kun næste ladning</div><div class="muted small">Overstyrer reglen én gang og slår sig selv fra bagefter.</div></div>
+        <ha-switch id="once-active" ${o.active ? "checked" : ""}></ha-switch>
+      </div>
+      ${o.active ? `<div class="rule">
+        <label>Klar kl.<input id="once-time" type="time" value="${o.time}"></label>
+        ${this._target("once-target", o.target)}
+      </div>` : ""}
+    </div>`;
+  }
+
+  _rulesCard(d) {
+    const row = (key, title, days, icon) => {
+      const r = d.rules[key];
+      return `<div class="rule bordered">
+        <div class="rt"><ha-icon icon="${icon}"></ha-icon><div><div>${title}</div><div class="muted small">${days}</div></div></div>
+        <label>Klar kl.<input data-rule="${key}" data-field="time" type="time" value="${r.time}"></label>
+        ${this._target(`rule-${key}`, r.target, key)}
+      </div>`;
+    };
+    return `<div class="card">
+      <div class="h">Faste regler</div>
+      ${row("hverdag", "Hverdag", "mandag–fredag", "mdi:briefcase-outline")}
+      ${row("weekend", "Weekend", "lørdag–søndag", "mdi:weather-sunny")}
+    </div>`;
+  }
+
+  _target(id, value, rule = "") {
+    return `<label class="tgt">Mål <b id="${id}-out">${value} %</b>
+      <input id="${id}" ${rule ? `data-rule="${rule}" data-field="target"` : ""} type="range" min="20" max="100" step="5" value="${value}"></label>`;
+  }
+
+  _wire() {
+    const $ = (s) => this.shadowRoot.querySelector(s);
+    const $$ = (s) => this.shadowRoot.querySelectorAll(s);
+
+    // Skydere: hold igen med gentegning mens der trækkes
+    $$('input[type="range"]').forEach((el) => {
+      el.addEventListener("pointerdown", () => { this._busy = true; });
+      el.addEventListener("input", () => {
+        const out = this.shadowRoot.getElementById(`${el.id}-out`);
+        if (out) out.textContent = `${el.value} %`;
+        if (el.id === "soc") {
+          this._draftSoc = Number(el.value);
+          const big = $(".big"); if (big) big.firstChild.textContent = el.value;
+          const fill = $(".battery .fill"); if (fill) fill.style.width = `${el.value}%`;
+        }
+      });
+      el.addEventListener("change", () => {
+        this._busy = false;
+        if (el.id === "soc") return; // gemmes med knappen
+        if (el.dataset.rule) this._send({ rules: { [el.dataset.rule]: { target: Number(el.value) } } });
+        if (el.id === "once-target") this._send({ once: { target: Number(el.value) } });
+      });
+    });
+
+    $("#soc-save")?.addEventListener("click", () => {
+      const v = this._draftSoc ?? Number($("#soc").value);
+      this._draftSoc = null;
+      this._send({ soc: v });
+    });
+
+    $$("[data-mode]").forEach((b) => b.addEventListener("click", () => this._send({ mode: b.dataset.mode })));
+
+    $$('input[type="time"]').forEach((el) => el.addEventListener("change", () => {
+      if (!el.value) return;
+      if (el.dataset.rule) this._send({ rules: { [el.dataset.rule]: { time: el.value } } });
+      if (el.id === "once-time") this._send({ once: { time: el.value } });
+    }));
+    $$('input[type="time"]').forEach((el) => el.addEventListener("blur", () => { if (this._pending) this._render(true); }));
+
+    $("#once-active")?.addEventListener("change", (e) => this._send({ once: { active: e.target.checked } }));
+  }
+}
+
+const STYLE = `<style>
+:host { display:block; min-height:100vh; background:var(--primary-background-color); color:var(--primary-text-color);
+  font-family:var(--paper-font-body1_-_font-family, inherit); --lp-on: var(--success-color, #43a047); --lp-radius: var(--ha-card-border-radius, 12px); }
+.toolbar { display:flex; align-items:center; height:var(--header-height, 56px); padding:0 12px; gap:4px;
+  background:var(--app-header-background-color); color:var(--app-header-text-color, var(--text-primary-color));
+  border-bottom:var(--app-header-border-bottom, none); padding-top:env(safe-area-inset-top, 0px); }
+.toolbar .title { font-size:20px; margin-left:8px; }
+.wrap { max-width:560px; margin:0 auto; padding:12px 12px calc(24px + env(safe-area-inset-bottom, 0px)); display:flex; flex-direction:column; gap:12px; }
+.card { background:var(--ha-card-background, var(--card-background-color)); border-radius:var(--lp-radius);
+  border:1px solid var(--divider-color); padding:14px 16px; display:flex; flex-direction:column; gap:6px; }
+.hero.ask { border-color:var(--primary-color); box-shadow:0 0 0 1px var(--primary-color) inset; }
+.row { display:flex; align-items:center; } .between { justify-content:space-between; } .gap { gap:10px; }
+.big { font-size:44px; font-weight:500; line-height:1; } .unit { font-size:20px; margin-left:2px; color:var(--secondary-text-color); }
+.status { display:flex; align-items:center; gap:6px; margin-top:6px; font-size:14px; color:var(--secondary-text-color); }
+.status ha-icon { --mdc-icon-size:18px; } .status.on { color:var(--lp-on); }
+.car { --mdc-icon-size:44px; color:var(--secondary-text-color); }
+.battery { position:relative; height:14px; border-radius:7px; background:var(--secondary-background-color, rgba(127,127,127,.15)); margin:10px 0 4px; overflow:visible; }
+.battery .fill { height:100%; border-radius:7px; background:var(--disabled-text-color, #9e9e9e); transition:width .3s; }
+.battery .fill.on { background:var(--lp-on); } .battery .fill.idle { background:var(--primary-color); }
+.battery .target { position:absolute; top:-4px; bottom:-4px; width:2px; background:var(--primary-text-color); border-radius:1px; }
+.ask-text { font-weight:500; margin-top:4px; }
+input[type=range] { flex:1; width:100%; accent-color:var(--primary-color); min-height:32px; }
+input[type=time] { font:inherit; color:inherit; background:var(--secondary-background-color, transparent); border:1px solid var(--divider-color);
+  border-radius:8px; padding:6px 8px; margin-left:8px; color-scheme:light dark; }
+button { font:inherit; color:inherit; background:transparent; border:1px solid var(--divider-color); border-radius:8px; padding:8px 14px; cursor:pointer; }
+button.primary { background:var(--primary-color); color:var(--text-primary-color, #fff); border-color:var(--primary-color); }
+.seg { display:grid; grid-template-columns:repeat(3, 1fr); gap:8px; }
+.seg button { display:flex; flex-direction:column; align-items:center; gap:4px; padding:12px 4px; border-radius:var(--lp-radius);
+  background:var(--ha-card-background, var(--card-background-color)); color:var(--secondary-text-color); }
+.seg button.sel { border:2px solid var(--primary-color); color:var(--primary-color); background:rgba(var(--rgb-primary-color, 3,169,244), .08); }
+.h { font-weight:500; font-size:16px; } .main { font-size:26px; font-weight:500; margin-top:2px; }
+.muted { color:var(--secondary-text-color); } .small { font-size:12.5px; }
+.chip { font-size:12px; padding:3px 10px; border-radius:99px; background:rgba(var(--rgb-primary-color, 3,169,244), .12); color:var(--primary-color); }
+.note { font-size:13px; padding:6px 10px; border-radius:8px; background:rgba(var(--rgb-warning-color, 255,166,0), .14); color:var(--primary-text-color); }
+.chart { width:100%; height:auto; margin-top:8px; }
+.bar { fill:var(--disabled-text-color, #bdbdbd); opacity:.55; } .bar.fc { opacity:.3; } .bar.after { opacity:.18; }
+.bar.on { fill:var(--lp-on); opacity:1; }
+.nowl { stroke:var(--primary-text-color); stroke-width:1.5; } .dl { stroke:var(--primary-color); stroke-width:1.5; stroke-dasharray:3 3; }
+.lbl { font-size:10px; fill:var(--secondary-text-color); }
+.legend { display:flex; gap:14px; align-items:center; font-size:12.5px; }
+.sw { display:inline-block; width:10px; height:10px; border-radius:2px; background:var(--disabled-text-color, #bdbdbd); margin-right:5px; vertical-align:-1px; }
+.sw.on { background:var(--lp-on); }
+.rule { display:grid; grid-template-columns:1fr; gap:8px; padding:10px 0 4px; }
+.rule.bordered { border-top:1px solid var(--divider-color); }
+.rt { display:flex; align-items:center; gap:10px; } .rt ha-icon { color:var(--secondary-text-color); }
+label { display:flex; align-items:center; justify-content:space-between; font-size:14px; gap:8px; }
+.tgt { display:grid; grid-template-columns:auto 1fr; } .tgt input { grid-column:1 / -1; }
+.foot { text-align:center; font-size:12.5px; color:var(--secondary-text-color); } .foot a { color:var(--primary-color); }
+@media (min-width: 620px) { .rule.bordered { grid-template-columns: 1fr 1fr 1.3fr; align-items:center; } .tgt { grid-template-columns:auto 1fr; } }
+</style>`;
+
+customElements.define("ladeplan-panel", LadeplanPanel);

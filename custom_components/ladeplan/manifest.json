@@ -1,0 +1,14 @@
+{
+  "domain": "ladeplan",
+  "name": "Ladeplan",
+  "codeowners": ["@KennethP71-dev"],
+  "config_flow": true,
+  "dependencies": ["http", "frontend", "panel_custom", "websocket_api"],
+  "documentation": "https://github.com/KennethP71-dev/HA-ladeplan",
+  "integration_type": "service",
+  "iot_class": "calculated",
+  "issue_tracker": "https://github.com/KennethP71-dev/HA-ladeplan/issues",
+  "requirements": [],
+  "single_config_entry": true,
+  "version": "0.1.0"
+}

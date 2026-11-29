@@ -1,0 +1,420 @@
+"""Ladeplanens hjerne: holder tilstand, planlægger og styrer laderen."""
+from __future__ import annotations
+
+from copy import deepcopy
+from datetime import datetime, timedelta
+import logging
+from typing import Any
+
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import STATE_ON, STATE_UNAVAILABLE, STATE_UNKNOWN
+from homeassistant.core import Event, HomeAssistant, State, callback
+from homeassistant.helpers.dispatcher import async_dispatcher_send
+from homeassistant.helpers.event import (
+    async_track_state_change_event,
+    async_track_time_interval,
+)
+from homeassistant.helpers.storage import Store
+from homeassistant.util import dt as dt_util
+
+from .const import (
+    COMMAND_COOLDOWN_S,
+    CONF_CAPACITY,
+    CONF_CHARGER_SWITCH,
+    CONF_EFFICIENCY,
+    CONF_ENERGY_SENSOR,
+    CONF_FORECAST_ENTITY,
+    CONF_NOTIFY,
+    CONF_PLUGGED_SENSOR,
+    CONF_POWER,
+    CONF_PRICE_ENTITIES,
+    DEFAULT_CAPACITY,
+    DEFAULT_EFFICIENCY,
+    DEFAULT_POWER,
+    MODE_NOW,
+    MODE_OFF,
+    MODE_SMART,
+    MODES,
+    SIGNAL_UPDATE,
+    ST_CANNOT,
+    ST_CHARGING,
+    ST_FULL,
+    ST_NOW,
+    ST_OFF,
+    ST_PLANNED,
+    ST_UNPLUGGED,
+    ST_WAITING,
+    STATUS_LABELS,
+    STORAGE_KEY,
+    STORAGE_VERSION,
+)
+from .planner import Plan, Slot, build_plan, next_deadline
+
+_LOGGER = logging.getLogger(__name__)
+
+DEFAULT_STATE: dict[str, Any] = {
+    "mode": MODE_SMART,
+    "soc": 50.0,  # aktuelt estimat i %
+    "soc_base": 50.0,  # sidst indtastet / startpunkt for estimat
+    "meter_base": None,  # energimåler (kWh) da soc_base blev sat
+    "soc_set_at": None,
+    "needs_soc": False,  # bilen er sat i, men batteri % er ikke angivet endnu
+    "rules": {
+        "hverdag": {"time": "07:00", "target": 80},
+        "weekend": {"time": "10:00", "target": 80},
+    },
+    "once": {"active": False, "time": "06:00", "target": 100, "at": None},
+}
+
+
+def _parse_dt(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        return dt_util.as_local(value)
+    if isinstance(value, str):
+        parsed = dt_util.parse_datetime(value)
+        return dt_util.as_local(parsed) if parsed else None
+    return None
+
+
+def _num(state: State | None) -> float | None:
+    if state is None or state.state in (STATE_UNKNOWN, STATE_UNAVAILABLE, ""):
+        return None
+    try:
+        return float(state.state)
+    except ValueError:
+        return None
+
+
+class LadeplanController:
+    """Én bil, én lader."""
+
+    def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
+        self.hass = hass
+        self.entry = entry
+        self.store: Store = Store(hass, STORAGE_VERSION, STORAGE_KEY)
+        self.state: dict[str, Any] = deepcopy(DEFAULT_STATE)
+        self.plan: Plan | None = None
+        self.status: str = ST_UNPLUGGED
+        self._slots: list[Slot] = []
+        self._unsubs: list = []
+        self._last_command: tuple[bool, datetime] | None = None
+
+    # ---------- konfiguration ----------
+    @property
+    def cfg(self) -> dict[str, Any]:
+        return {**self.entry.data, **self.entry.options}
+
+    @property
+    def capacity(self) -> float:
+        return float(self.cfg.get(CONF_CAPACITY, DEFAULT_CAPACITY))
+
+    @property
+    def power(self) -> float:
+        return float(self.cfg.get(CONF_POWER, DEFAULT_POWER))
+
+    @property
+    def efficiency(self) -> float:
+        return float(self.cfg.get(CONF_EFFICIENCY, DEFAULT_EFFICIENCY))
+
+    # ---------- livscyklus ----------
+    async def async_start(self) -> None:
+        stored = await self.store.async_load()
+        if stored:
+            merged = deepcopy(DEFAULT_STATE)
+            merged.update(stored)
+            merged["rules"] = {**DEFAULT_STATE["rules"], **stored.get("rules", {})}
+            merged["once"] = {**DEFAULT_STATE["once"], **stored.get("once", {})}
+            self.state = merged
+
+        cfg = self.cfg
+        watch = list(cfg.get(CONF_PRICE_ENTITIES, []))
+        if cfg.get(CONF_FORECAST_ENTITY):
+            watch.append(cfg[CONF_FORECAST_ENTITY])
+        if watch:
+            self._unsubs.append(
+                async_track_state_change_event(self.hass, watch, self._on_prices)
+            )
+        if cfg.get(CONF_PLUGGED_SENSOR):
+            self._unsubs.append(
+                async_track_state_change_event(
+                    self.hass, [cfg[CONF_PLUGGED_SENSOR]], self._on_plugged
+                )
+            )
+        if cfg.get(CONF_ENERGY_SENSOR):
+            self._unsubs.append(
+                async_track_state_change_event(
+                    self.hass, [cfg[CONF_ENERGY_SENSOR]], self._on_energy
+                )
+            )
+        self._unsubs.append(
+            async_track_time_interval(self.hass, self._on_tick, timedelta(minutes=1))
+        )
+        self._load_prices()
+        await self.async_refresh()
+
+    async def async_stop(self) -> None:
+        for unsub in self._unsubs:
+            unsub()
+        self._unsubs.clear()
+        await self.store.async_save(self.state)
+
+    # ---------- hændelser ----------
+    @callback
+    def _on_prices(self, _event: Event) -> None:
+        self._load_prices()
+        self.hass.async_create_task(self.async_refresh())
+
+    @callback
+    def _on_plugged(self, event: Event) -> None:
+        new = event.data.get("new_state")
+        old = event.data.get("old_state")
+        plugged_now = new is not None and new.state == STATE_ON
+        was_plugged = old is not None and old.state == STATE_ON
+        if plugged_now and not was_plugged:
+            self.state["needs_soc"] = True
+            self.hass.async_create_task(self._notify_plugged())
+        elif was_plugged and not plugged_now:
+            self.state["needs_soc"] = False
+            if self.state["mode"] == MODE_NOW:
+                self.state["mode"] = MODE_SMART
+        self.hass.async_create_task(self.async_refresh(save=True))
+
+    @callback
+    def _on_energy(self, _event: Event) -> None:
+        if self._update_soc_estimate():
+            self.hass.async_create_task(self.async_refresh())
+
+    async def _on_tick(self, _now: datetime) -> None:
+        self._update_soc_estimate()
+        await self.async_refresh()
+
+    # ---------- data ----------
+    def _read_slots(self, entity_id: str, forecast: bool) -> list[Slot]:
+        state = self.hass.states.get(entity_id)
+        if state is None:
+            return []
+        attrs = state.attributes
+        out: list[Slot] = []
+        # Strømligning og lignende: prices = [{start, end, price}]
+        for key in ("prices", "raw_today", "raw_tomorrow", "forecast"):
+            for item in attrs.get(key) or []:
+                if not isinstance(item, dict):
+                    continue
+                start = _parse_dt(item.get("start") or item.get("hour"))
+                price = item.get("price", item.get("value"))
+                if start is None or price is None:
+                    continue
+                end = _parse_dt(item.get("end")) or start + timedelta(hours=1)
+                out.append(Slot(start, end, float(price), forecast))
+        return out
+
+    def _load_prices(self) -> None:
+        cfg = self.cfg
+        slots: dict[datetime, Slot] = {}
+        if cfg.get(CONF_FORECAST_ENTITY):
+            for s in self._read_slots(cfg[CONF_FORECAST_ENTITY], True):
+                slots[s.start] = s
+        for entity_id in cfg.get(CONF_PRICE_ENTITIES, []):
+            for s in self._read_slots(entity_id, False):
+                slots[s.start] = s  # rigtige priser overskriver prognoser
+        self._slots = sorted(slots.values(), key=lambda s: s.start)
+
+    def _meter(self) -> float | None:
+        entity = self.cfg.get(CONF_ENERGY_SENSOR)
+        return _num(self.hass.states.get(entity)) if entity else None
+
+    def _update_soc_estimate(self) -> bool:
+        meter = self._meter()
+        if meter is None:
+            return False
+        base = self.state.get("meter_base")
+        if base is None or meter < base:  # første gang eller måleren er nulstillet
+            self.state["meter_base"] = meter
+            self.state["soc_base"] = self.state["soc"]
+            return False
+        added = (meter - base) * self.efficiency / 100 / self.capacity * 100
+        new_soc = min(100.0, self.state["soc_base"] + added)
+        if abs(new_soc - self.state["soc"]) >= 0.1:
+            self.state["soc"] = round(new_soc, 1)
+            return True
+        return False
+
+    @property
+    def plugged(self) -> bool:
+        entity = self.cfg.get(CONF_PLUGGED_SENSOR)
+        if not entity:
+            return True
+        state = self.hass.states.get(entity)
+        return state is not None and state.state == STATE_ON
+
+    # ---------- planlægning og styring ----------
+    async def async_refresh(self, save: bool = False) -> None:
+        now = dt_util.now()
+        once = self.state["once"]
+        if once["active"]:
+            at = _parse_dt(once.get("at"))
+            if at is None:
+                at, _, _ = next_deadline(now, self.state["rules"], once)
+                once["at"] = at.isoformat()
+                save = True
+            elif at <= now:
+                # Engangsladningen er overstået – tilbage til de faste regler
+                once["active"] = False
+                once["at"] = None
+                save = True
+        deadline, target, source = next_deadline(now, self.state["rules"], once)
+        self.plan = build_plan(
+            now,
+            self._slots,
+            self.state["soc"],
+            target,
+            deadline,
+            source,
+            self.capacity,
+            self.power,
+            self.efficiency,
+        )
+
+        mode = self.state["mode"]
+        want: bool | None
+        if not self.plugged:
+            self.status, want = ST_UNPLUGGED, None
+        elif mode == MODE_OFF:
+            self.status, want = ST_OFF, False
+        elif mode == MODE_NOW:
+            self.status, want = ST_NOW, True
+        elif self.plan.full:
+            self.status, want = ST_FULL, False
+        elif self.plan.charging_at(now):
+            self.status, want = ST_CHARGING, True
+        elif self.plan.waiting:
+            self.status, want = ST_WAITING, False
+        else:
+            self.status = ST_CANNOT if self.plan.cannot_reach else ST_PLANNED
+            want = False
+
+        if want is not None:
+            await self._command(want)
+        if save:
+            await self.store.async_save(self.state)
+        async_dispatcher_send(self.hass, SIGNAL_UPDATE)
+
+    async def _command(self, on: bool) -> None:
+        entity = self.cfg.get(CONF_CHARGER_SWITCH)
+        if not entity:
+            return
+        state = self.hass.states.get(entity)
+        if state is None or state.state in (STATE_UNKNOWN, STATE_UNAVAILABLE):
+            return
+        is_on = state.state == STATE_ON
+        now = dt_util.now()
+        if is_on == on:
+            return
+        if self._last_command:
+            last_on, at = self._last_command
+            if last_on == on and (now - at).total_seconds() < COMMAND_COOLDOWN_S:
+                return  # venter på at laderen melder tilbage
+        self._last_command = (on, now)
+        _LOGGER.info("Ladeplan: %s lader (%s)", "starter" if on else "stopper", entity)
+        await self.hass.services.async_call(
+            "switch", "turn_on" if on else "turn_off", {"entity_id": entity}, blocking=False
+        )
+
+    async def _notify_plugged(self) -> None:
+        service = (self.cfg.get(CONF_NOTIFY) or "").strip()
+        if not service:
+            return
+        domain, _, name = service.partition(".")
+        if not name:
+            domain, name = "notify", domain
+        try:
+            await self.hass.services.async_call(
+                domain,
+                name,
+                {
+                    "title": "Bilen er sat i",
+                    "message": f"Hvor meget strøm er der på? Sidst kendt: {round(self.state['soc'])} %.",
+                    "data": {"url": "/ladeplan", "clickAction": "/ladeplan"},
+                },
+                blocking=False,
+            )
+        except Exception:  # noqa: BLE001
+            _LOGGER.warning("Kunne ikke sende besked via %s", service)
+
+    # ---------- opdateringer fra panelet ----------
+    async def async_update(self, data: dict[str, Any]) -> None:
+        if "mode" in data and data["mode"] in MODES:
+            self.state["mode"] = data["mode"]
+        if "soc" in data:
+            soc = max(0.0, min(100.0, float(data["soc"])))
+            self.state.update(
+                soc=soc,
+                soc_base=soc,
+                meter_base=self._meter(),
+                soc_set_at=dt_util.now().isoformat(),
+                needs_soc=False,
+            )
+        for key in ("hverdag", "weekend"):
+            if key in data.get("rules", {}):
+                self.state["rules"][key].update(_clean_rule(data["rules"][key]))
+        if "once" in data:
+            once = data["once"]
+            if "active" in once:
+                self.state["once"]["active"] = bool(once["active"])
+            self.state["once"].update(_clean_rule(once))
+            self.state["once"]["at"] = None  # beregnes forfra ved næste refresh
+        await self.async_refresh(save=True)
+
+    # ---------- til panel og entiteter ----------
+    def as_dict(self) -> dict[str, Any]:
+        plan = self.plan
+        now = dt_util.now()
+        horizon_end = (plan.deadline if plan else now) + timedelta(hours=2)
+        prices = [
+            {"s": s.start.isoformat(), "p": round(s.price, 3), "f": s.forecast}
+            for s in self._slots
+            if s.end > now - timedelta(hours=1) and s.start < horizon_end
+        ]
+        charger = self.hass.states.get(self.cfg.get(CONF_CHARGER_SWITCH) or "")
+        return {
+            "status": self.status,
+            "status_label": STATUS_LABELS.get(self.status, self.status),
+            "plugged": self.plugged,
+            "charger_on": charger is not None and charger.state == STATE_ON,
+            "mode": self.state["mode"],
+            "soc": self.state["soc"],
+            "soc_set_at": self.state["soc_set_at"],
+            "needs_soc": self.state["needs_soc"],
+            "rules": self.state["rules"],
+            "once": self.state["once"],
+            "capacity": self.capacity,
+            "power": self.power,
+            "plan": None
+            if plan is None
+            else {
+                "deadline": plan.deadline.isoformat(),
+                "target": plan.target,
+                "source": plan.source,
+                "energy": round(plan.energy_kwh, 1),
+                "hours": round(plan.hours, 2),
+                "cost": round(plan.cost, 1),
+                "savings": round(plan.savings, 1),
+                "full": plan.full,
+                "waiting": plan.waiting,
+                "preliminary": plan.preliminary,
+                "cannot_reach": plan.cannot_reach,
+                "segments": [[a.isoformat(), b.isoformat()] for a, b in plan.segments],
+            },
+            "prices": prices,
+            "now": now.isoformat(),
+        }
+
+
+def _clean_rule(rule: dict[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    if "time" in rule:
+        hh, mm = str(rule["time"]).split(":")[:2]
+        out["time"] = f"{int(hh) % 24:02d}:{int(mm) % 60:02d}"
+    if "target" in rule:
+        out["target"] = max(10, min(100, int(rule["target"])))
+    return out

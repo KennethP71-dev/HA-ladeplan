@@ -1,1 +1,44 @@
-# HA-ladeplan
+# Ladeplan
+
+Enkel smart-ladning af én elbil på én lader i Home Assistant – med eget panel i sidebaren.
+
+- **Tre tilstande:** Smart (følger reglerne), Lad nu, Fra.
+- **Faste regler:** Hverdag (man–fre) og Weekend (lør–søn) – hver med "klar kl." og mål i %.
+- **Kun næste ladning:** overstyrer reglen én gang (fx 100 % kl. 06 før en tur) og slår sig selv fra bagefter.
+- **Batteri nu:** angives med en skyder, når bilen sættes i. Under ladning anslås niveauet ud fra en energimåler.
+- **Billigste perioder:** vælger de billigste 15-minutters perioder frem til deadline. Mangler morgendagens priser, venter planen, til de kommer (medmindre tiden ellers bliver for kort).
+- Styrer laderen via en almindelig switch (fx Monta *Start/Stop* fra `hass-monta`).
+
+## Installation
+1. HACS → Integrationer → ⋮ → Brugerdefinerede repositories → tilføj dette repo (type Integration).
+2. Download **Ladeplan** og genstart Home Assistant.
+3. Indstillinger → Enheder og tjenester → Tilføj integration → **Ladeplan**.
+
+Opsætningen foreslår selv Strømligning-priser og Monta-entiteter, hvis de findes.
+
+| Felt | Eksempel |
+|---|---|
+| Elpriser | `sensor.stromligning_current_price_vat`, `binary_sensor.stromligning_tomorrow_available_vat` |
+| Prisprognose | `sensor.stromligning_forecasts_vat` |
+| Laderens start/stop | `switch.<lader>_start_stop` |
+| Kabel tilsluttet | `binary_sensor.<lader>_cable_plugged_in` |
+| Energimåler | En kWh-total for laderen (fx en Shelly 3EM) |
+
+Prissensorer skal have attributten `prices` med `start`, `end`, `price` (Strømligning) eller `raw_today`/`raw_tomorrow` (Energi Data Service).
+
+## Vigtigt
+Slå laderens egen smart-ladning/planlægning fra i leverandørens app, ellers kan de to systemer modarbejde hinanden.
+
+## Entiteter
+| Entitet | Indhold |
+|---|---|
+| `select.ladeplan_tilstand` | Smart / Lad nu / Fra |
+| `sensor.ladeplan_status` | Status med plan i attributterne |
+| `sensor.ladeplan_batteri_anslaet` | Anslået batteriniveau |
+| `sensor.ladeplan_naeste_start` | Start på næste ladeperiode |
+| `sensor.ladeplan_klar_kl` | Næste deadline |
+| `sensor.ladeplan_forventet_pris` | Forventet pris for planen |
+| `binary_sensor.ladeplan_ladevindue` | Tændt, mens planen siger lad |
+
+## Websocket
+`ladeplan/state`, `ladeplan/subscribe`, `ladeplan/update` (bruges af panelet).

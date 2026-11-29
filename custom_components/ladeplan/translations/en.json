@@ -1,0 +1,64 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Ladeplan",
+        "description": "Choose prices, charger and car.",
+        "data": {
+          "price_entities": "Electricity prices",
+          "forecast_entity": "Price forecast (optional)",
+          "charger_switch": "Charger start/stop",
+          "plugged_sensor": "Cable connected",
+          "energy_sensor": "Energy meter (optional)",
+          "capacity": "Battery size",
+          "power": "Charging power",
+          "efficiency": "Charging efficiency",
+          "notify_service": "Notify when plugged in (optional)"
+        },
+        "data_description": {
+          "price_entities": "Sensors with today's and tomorrow's prices (prices attribute).",
+          "forecast_entity": "Used only where real prices are not known yet.",
+          "charger_switch": "E.g. the Monta charger's Start/Stop switch.",
+          "plugged_sensor": "Binary sensor that is on when the car is plugged in.",
+          "energy_sensor": "Total kWh for the charger, used to estimate battery level.",
+          "capacity": "Usable capacity in kWh.",
+          "power": "What the charger draws while charging.",
+          "efficiency": "Share of energy that ends up in the battery.",
+          "notify_service": "E.g. notify.mobile_app_iphone."
+        }
+      }
+    },
+    "abort": {
+      "single_instance_allowed": "Already configured."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Ladeplan – settings",
+        "data": {
+          "price_entities": "Electricity prices",
+          "forecast_entity": "Price forecast (optional)",
+          "charger_switch": "Charger start/stop",
+          "plugged_sensor": "Cable connected",
+          "energy_sensor": "Energy meter (optional)",
+          "capacity": "Battery size",
+          "power": "Charging power",
+          "efficiency": "Charging efficiency",
+          "notify_service": "Notify when plugged in (optional)"
+        },
+        "data_description": {
+          "price_entities": "Sensors with today's and tomorrow's prices (prices attribute).",
+          "forecast_entity": "Used only where real prices are not known yet.",
+          "charger_switch": "E.g. the Monta charger's Start/Stop switch.",
+          "plugged_sensor": "Binary sensor that is on when the car is plugged in.",
+          "energy_sensor": "Total kWh for the charger, used to estimate battery level.",
+          "capacity": "Usable capacity in kWh.",
+          "power": "What the charger draws while charging.",
+          "efficiency": "Share of energy that ends up in the battery.",
+          "notify_service": "E.g. notify.mobile_app_iphone."
+        }
+      }
+    }
+  }
+}

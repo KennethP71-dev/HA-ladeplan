@@ -1,0 +1,64 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Ladeplan",
+        "description": "Vælg elpriser, lader og bil.",
+        "data": {
+          "price_entities": "Elpriser",
+          "forecast_entity": "Prisprognose (valgfri)",
+          "charger_switch": "Laderens start/stop",
+          "plugged_sensor": "Kabel tilsluttet",
+          "energy_sensor": "Energimåler (valgfri)",
+          "capacity": "Batteristørrelse",
+          "power": "Ladeeffekt",
+          "efficiency": "Ladeeffektivitet",
+          "notify_service": "Besked når bilen sættes i (valgfri)"
+        },
+        "data_description": {
+          "price_entities": "Sensorer med dagens og morgendagens priser (attributten prices). Strømligning: nuværende pris og 'tomorrow available'.",
+          "forecast_entity": "Bruges kun, hvor de rigtige priser ikke er kendt endnu. Planen markeres som foreløbig.",
+          "charger_switch": "Fx Monta-laderens Start/Stop-kontakt.",
+          "plugged_sensor": "Binær sensor, der er tændt, når bilen er sat i.",
+          "energy_sensor": "Samlet kWh for laderen. Bruges til at anslå batteriniveauet under ladning.",
+          "capacity": "Brugbar kapacitet i kWh.",
+          "power": "Hvad laderen trækker, når bilen lader.",
+          "efficiency": "Andel af strømmen, der ender i batteriet.",
+          "notify_service": "Fx notify.mobile_app_iphone. Tom = ingen besked."
+        }
+      }
+    },
+    "abort": {
+      "single_instance_allowed": "Ladeplan er allerede sat op."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Ladeplan – indstillinger",
+        "data": {
+          "price_entities": "Elpriser",
+          "forecast_entity": "Prisprognose (valgfri)",
+          "charger_switch": "Laderens start/stop",
+          "plugged_sensor": "Kabel tilsluttet",
+          "energy_sensor": "Energimåler (valgfri)",
+          "capacity": "Batteristørrelse",
+          "power": "Ladeeffekt",
+          "efficiency": "Ladeeffektivitet",
+          "notify_service": "Besked når bilen sættes i (valgfri)"
+        },
+        "data_description": {
+          "price_entities": "Sensorer med dagens og morgendagens priser (attributten prices). Strømligning: nuværende pris og 'tomorrow available'.",
+          "forecast_entity": "Bruges kun, hvor de rigtige priser ikke er kendt endnu. Planen markeres som foreløbig.",
+          "charger_switch": "Fx Monta-laderens Start/Stop-kontakt.",
+          "plugged_sensor": "Binær sensor, der er tændt, når bilen er sat i.",
+          "energy_sensor": "Samlet kWh for laderen. Bruges til at anslå batteriniveauet under ladning.",
+          "capacity": "Brugbar kapacitet i kWh.",
+          "power": "Hvad laderen trækker, når bilen lader.",
+          "efficiency": "Andel af strømmen, der ender i batteriet.",
+          "notify_service": "Fx notify.mobile_app_iphone. Tom = ingen besked."
+        }
+      }
+    }
+  }
+}
