@@ -134,6 +134,7 @@ class LadeplanPanel extends HTMLElement {
         <ha-icon class="car" icon="mdi:car-electric"></ha-icon>
       </div>
       <div class="battery"><div class="fill ${tone}" style="width:${soc}%"></div><div class="target" style="left:${target}%" title="Mål ${target} %"></div></div>
+      ${this._live(d)}
       ${ask ? `<div class="ask-text">Bilen er sat i. Hvor meget strøm er der på?</div>` : ""}
       <div class="row gap">
         <input id="soc" type="range" min="0" max="100" step="1" value="${soc}" aria-label="Batteri nu">
@@ -141,6 +142,27 @@ class LadeplanPanel extends HTMLElement {
       </div>
       <div class="muted small">Anslået ud fra ladningen · ${setAt}${limit != null ? ` · bilens ladegrænse ${limit} %` : ""}</div>
       ${limit != null && target > limit ? `<div class="note">Målet (${target} %) er højere end bilens ladegrænse (${limit} %). Bilen stopper ved ${limit} %.</div>` : ""}
+    </div>`;
+  }
+
+  _live(d) {
+    const l = d.live;
+    if (!l || !l.charging) return "";
+    const fmt = (v) => v.toLocaleString("da-DK", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+    const phaseTxt = l.active_phases ? ` · ${l.active_phases} ${l.active_phases === 1 ? "fase" : "faser"}` : "";
+    const maxKw = Math.max(3.7, ...l.phases.map((p) => p.kw || 0));
+    const bars = l.phases.map((p) => {
+      const kw = p.kw || 0;
+      const on = kw * 1000 >= 300;
+      return `<div class="ph ${on ? "on" : ""}">
+        <span>${p.name}</span>
+        <div class="pbar"><div style="width:${Math.min(100, (kw / maxKw) * 100)}%"></div></div>
+        <span class="pkw">${p.kw == null ? "–" : fmt(kw)} kW</span></div>`;
+    }).join("");
+    return `<div class="live">
+      <div class="row between"><div class="lv"><ha-icon icon="mdi:flash"></ha-icon>${fmt(l.kw)} <span class="unit">kW</span></div>
+        <div class="muted small">lader nu${phaseTxt}</div></div>
+      ${bars}
     </div>`;
   }
 
@@ -326,6 +348,15 @@ const STYLE = `<style>
 .battery .fill { height:100%; border-radius:7px; background:var(--disabled-text-color, #9e9e9e); transition:width .3s; }
 .battery .fill.on { background:var(--lp-on); } .battery .fill.idle { background:var(--primary-color); }
 .battery .target { position:absolute; top:-4px; bottom:-4px; width:2px; background:var(--primary-text-color); border-radius:1px; }
+.live { display:flex; flex-direction:column; gap:6px; padding:10px 12px; margin-top:4px; border-radius:10px;
+  background:rgba(var(--rgb-success-color, 67,160,71), .10); }
+.lv { display:flex; align-items:center; gap:6px; font-size:22px; font-weight:500; color:var(--lp-on); }
+.lv ha-icon { --mdc-icon-size:22px; } .lv .unit { font-size:14px; }
+.ph { display:grid; grid-template-columns:22px 1fr 62px; align-items:center; gap:8px; font-size:13px; color:var(--secondary-text-color); }
+.ph .pbar { height:6px; border-radius:3px; background:var(--divider-color); overflow:hidden; }
+.ph .pbar div { height:100%; background:var(--disabled-text-color, #9e9e9e); }
+.ph.on .pbar div { background:var(--lp-on); } .ph.on { color:var(--primary-text-color); }
+.ph .pkw { text-align:right; }
 .ask-text { font-weight:500; margin-top:4px; }
 input[type=range] { flex:1; width:100%; accent-color:var(--primary-color); min-height:32px; }
 input[type=time] { font:inherit; color:inherit; background:var(--secondary-background-color, transparent); border:1px solid var(--divider-color);
