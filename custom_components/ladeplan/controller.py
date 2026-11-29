@@ -28,6 +28,9 @@ from .const import (
     CONF_PLUGGED_SENSOR,
     CONF_POWER,
     CONF_PRICE_ENTITIES,
+    CONF_LIMIT_SENSOR,
+    CONF_SOC_SENSOR,
+    SOC_FRESH_HOURS,
     DEFAULT_CAPACITY,
     DEFAULT_EFFICIENCY,
     DEFAULT_POWER,
@@ -37,6 +40,8 @@ from .const import (
     MODES,
     SIGNAL_UPDATE,
     ST_CANNOT,
+    ST_NORULE,
+    DAYS,
     ST_CHARGING,
     ST_FULL,
     ST_NOW,
@@ -58,10 +63,11 @@ DEFAULT_STATE: dict[str, Any] = {
     "soc_base": 50.0,  # sidst indtastet / startpunkt for estimat
     "meter_base": None,  # energimåler (kWh) da soc_base blev sat
     "soc_set_at": None,
+    "soc_source": "manuel",  # "manuel" (skyder) eller "bil" (sensor)
     "needs_soc": False,  # bilen er sat i, men batteri % er ikke angivet endnu
     "rules": {
-        "hverdag": {"time": "07:00", "target": 80},
-        "weekend": {"time": "10:00", "target": 80},
+        day: {"active": True, "time": "07:00" if i < 5 else "10:00", "target": 80}
+        for i, day in enumerate(DAYS)
     },
     "once": {"active": False, "time": "06:00", "target": 100, "at": None},
 }
@@ -122,7 +128,7 @@ class LadeplanController:
         if stored:
             merged = deepcopy(DEFAULT_STATE)
             merged.update(stored)
-            merged["rules"] = {**DEFAULT_STATE["rules"], **stored.get("rules", {})}
+            merged["rules"] = _migrate_rules(stored.get("rules", {}))
             merged["once"] = {**DEFAULT_STATE["once"], **stored.get("once", {})}
             self.state = merged
 
@@ -146,6 +152,13 @@ class LadeplanController:
                     self.hass, [cfg[CONF_ENERGY_SENSOR]], self._on_energy
                 )
             )
+        if cfg.get(CONF_SOC_SENSOR):
+            self._unsubs.append(
+                async_track_state_change_event(
+                    self.hass, [cfg[CONF_SOC_SENSOR]], self._on_car_soc
+                )
+            )
+            self._apply_car_soc(self.hass.states.get(cfg[CONF_SOC_SENSOR]))
         self._unsubs.append(
             async_track_time_interval(self.hass, self._on_tick, timedelta(minutes=1))
         )
@@ -171,8 +184,11 @@ class LadeplanController:
         plugged_now = new is not None and new.state == STATE_ON
         was_plugged = old is not None and old.state == STATE_ON
         if plugged_now and not was_plugged:
-            self.state["needs_soc"] = True
-            self.hass.async_create_task(self._notify_plugged())
+            soc_state = self.hass.states.get(self.cfg.get(CONF_SOC_SENSOR) or "")
+            self._apply_car_soc(soc_state)
+            self.state["needs_soc"] = not self._car_soc_fresh()
+            if self.state["needs_soc"]:
+                self.hass.async_create_task(self._notify_plugged())
         elif was_plugged and not plugged_now:
             self.state["needs_soc"] = False
             if self.state["mode"] == MODE_NOW:
@@ -183,6 +199,44 @@ class LadeplanController:
     def _on_energy(self, _event: Event) -> None:
         if self._update_soc_estimate():
             self.hass.async_create_task(self.async_refresh())
+
+    @callback
+    def _on_car_soc(self, event: Event) -> None:
+        if self._apply_car_soc(event.data.get("new_state")):
+            self.hass.async_create_task(self.async_refresh(save=True))
+
+    def _apply_car_soc(self, state: State | None) -> bool:
+        """Brug bilens batteriniveau, hvis det er nyere end det sidst angivne."""
+        value = _num(state)
+        if value is None or state is None:
+            return False
+        reported = dt_util.as_local(state.last_updated)
+        if (dt_util.now() - reported).total_seconds() > SOC_FRESH_HOURS * 3600:
+            return False
+        manual = _parse_dt(self.state.get("soc_set_at"))
+        if self.state.get("soc_source") == "manuel" and manual and manual > reported:
+            return False  # skyderen er sat efter bilens seneste melding
+        self.state.update(
+            soc=round(max(0.0, min(100.0, value)), 1),
+            soc_base=max(0.0, min(100.0, value)),
+            meter_base=self._meter(),
+            soc_set_at=reported.isoformat(),
+            soc_source="bil",
+            needs_soc=False,
+        )
+        return True
+
+    def _car_soc_fresh(self) -> bool:
+        entity = self.cfg.get(CONF_SOC_SENSOR)
+        state = self.hass.states.get(entity) if entity else None
+        if _num(state) is None:
+            return False
+        age = (dt_util.now() - state.last_updated).total_seconds()
+        return age <= SOC_FRESH_HOURS * 3600
+
+    def _car_limit(self) -> float | None:
+        entity = self.cfg.get(CONF_LIMIT_SENSOR)
+        return _num(self.hass.states.get(entity)) if entity else None
 
     async def _on_tick(self, _now: datetime) -> None:
         self._update_soc_estimate()
@@ -254,15 +308,32 @@ class LadeplanController:
         if once["active"]:
             at = _parse_dt(once.get("at"))
             if at is None:
-                at, _, _ = next_deadline(now, self.state["rules"], once)
-                once["at"] = at.isoformat()
-                save = True
+                found = next_deadline(now, self.state["rules"], once)
+                if found:
+                    once["at"] = found[0].isoformat()
+                    save = True
             elif at <= now:
                 # Engangsladningen er overstået – tilbage til de faste regler
                 once["active"] = False
                 once["at"] = None
                 save = True
-        deadline, target, source = next_deadline(now, self.state["rules"], once)
+        found = next_deadline(now, self.state["rules"], once)
+        if found is None:
+            self.plan = None
+            mode = self.state["mode"]
+            if not self.plugged:
+                self.status, want = ST_UNPLUGGED, None
+            elif mode == MODE_NOW:
+                self.status, want = ST_NOW, True
+            else:
+                self.status, want = (ST_OFF if mode == MODE_OFF else ST_NORULE), False
+            if want is not None:
+                await self._command(want)
+            if save:
+                await self.store.async_save(self.state)
+            async_dispatcher_send(self.hass, SIGNAL_UPDATE)
+            return
+        deadline, target, source = found
         self.plan = build_plan(
             now,
             self._slots,
@@ -352,9 +423,10 @@ class LadeplanController:
                 soc_base=soc,
                 meter_base=self._meter(),
                 soc_set_at=dt_util.now().isoformat(),
+                soc_source="manuel",
                 needs_soc=False,
             )
-        for key in ("hverdag", "weekend"):
+        for key in DAYS:
             if key in data.get("rules", {}):
                 self.state["rules"][key].update(_clean_rule(data["rules"][key]))
         if "once" in data:
@@ -384,6 +456,9 @@ class LadeplanController:
             "mode": self.state["mode"],
             "soc": self.state["soc"],
             "soc_set_at": self.state["soc_set_at"],
+            "soc_source": self.state.get("soc_source", "manuel"),
+            "has_soc_sensor": bool(self.cfg.get(CONF_SOC_SENSOR)),
+            "car_limit": self._car_limit(),
             "needs_soc": self.state["needs_soc"],
             "rules": self.state["rules"],
             "once": self.state["once"],
@@ -410,8 +485,22 @@ class LadeplanController:
         }
 
 
+def _migrate_rules(stored: dict[str, Any]) -> dict[str, Any]:
+    """Byg en regel pr. ugedag – også fra den gamle hverdag/weekend-opdeling."""
+    rules = deepcopy(DEFAULT_STATE["rules"])
+    for i, day in enumerate(DAYS):
+        old = stored.get("weekend" if i >= 5 else "hverdag")
+        if old:
+            rules[day].update(_clean_rule(old))
+        if day in stored:
+            rules[day].update(_clean_rule(stored[day]))
+    return rules
+
+
 def _clean_rule(rule: dict[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {}
+    if "active" in rule:
+        out["active"] = bool(rule["active"])
     if "time" in rule:
         hh, mm = str(rule["time"]).split(":")[:2]
         out["time"] = f"{int(hh) % 24:02d}:{int(mm) % 60:02d}"

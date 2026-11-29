@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 DOMAIN = "ladeplan"
-VERSION = "0.1.0"
+VERSION = "0.3.0"
 
 PANEL_URL = "ladeplan"
 STATIC_URL = "/ladeplan_static"
@@ -21,6 +21,11 @@ CONF_CAPACITY = "capacity"
 CONF_POWER = "power"
 CONF_EFFICIENCY = "efficiency"
 CONF_NOTIFY = "notify_service"
+CONF_SOC_SENSOR = "soc_sensor"
+CONF_LIMIT_SENSOR = "limit_sensor"
+
+# Bilens batteri-sensor regnes for frisk så længe efter sidste opdatering
+SOC_FRESH_HOURS = 6
 
 DEFAULT_CAPACITY = 58.0
 DEFAULT_POWER = 11.0
@@ -42,6 +47,7 @@ ST_FULL = "fuld"
 ST_OFF = "fra"
 ST_NOW = "lad_nu"
 ST_CANNOT = "kan_ikke_naa"
+ST_NORULE = "ingen_regel"
 STATUS_LABELS = {
     ST_UNPLUGGED: "Ikke tilsluttet",
     ST_CHARGING: "Lader",
@@ -51,7 +57,11 @@ STATUS_LABELS = {
     ST_OFF: "Slået fra",
     ST_NOW: "Lader nu (uden plan)",
     ST_CANNOT: "Kan ikke nå målet – lader alt hvad den kan",
+    ST_NORULE: "Ingen dage er slået til",
 }
+
+# Ugedage (nøgler i reglerne, mandag = 0)
+DAYS = ["man", "tir", "ons", "tor", "fre", "lor", "son"]
 
 # Kommandoer til laderen gentages højst så ofte (Monta poller ca. hvert 2. min)
 COMMAND_COOLDOWN_S = 180

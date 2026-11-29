@@ -3,9 +3,10 @@
 Enkel smart-ladning af én elbil på én lader i Home Assistant – med eget panel i sidebaren.
 
 - **Tre tilstande:** Smart (følger reglerne), Lad nu, Fra.
-- **Faste regler:** Hverdag (man–fre) og Weekend (lør–søn) – hver med "klar kl." og mål i %.
+- **Ugeplan:** én regel pr. ugedag med "klar kl." og mål i % – eller ingen ladning den dag.
 - **Kun næste ladning:** overstyrer reglen én gang (fx 100 % kl. 06 før en tur) og slår sig selv fra bagefter.
-- **Batteri nu:** angives med en skyder, når bilen sættes i. Under ladning anslås niveauet ud fra en energimåler.
+- **Batteri nu:** hentes fra en valgfri batteri-sensor i bilen (fx VW EU Data Act). Uden sensor, eller når den er forældet, angives det med en skyder, når bilen sættes i. Under ladning anslås niveauet ud fra en energimåler.
+- **Bilens ladegrænse:** vises i panelet med en advarsel, hvis målet er højere.
 - **Billigste perioder:** vælger de billigste 15-minutters perioder frem til deadline. Mangler morgendagens priser, venter planen, til de kommer (medmindre tiden ellers bliver for kort).
 - Styrer laderen via en almindelig switch (fx Monta *Start/Stop* fra `hass-monta`).
 
@@ -23,6 +24,8 @@ Opsætningen foreslår selv Strømligning-priser og Monta-entiteter, hvis de fin
 | Laderens start/stop | `switch.<lader>_start_stop` |
 | Kabel tilsluttet | `binary_sensor.<lader>_cable_plugged_in` |
 | Energimåler | En kWh-total for laderen (fx en Shelly 3EM) |
+| Bilens batteri-sensor | Batteriniveau i % fra bilen |
+| Bilens ladegrænse | Ladegrænse i % fra bilen |
 
 Prissensorer skal have attributten `prices` med `start`, `end`, `price` (Strømligning) eller `raw_today`/`raw_tomorrow` (Energi Data Service).
 

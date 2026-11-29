@@ -5,7 +5,12 @@ const MODES = [
   { key: "lad_nu", label: "Lad nu", icon: "mdi:lightning-bolt" },
   { key: "fra", label: "Fra", icon: "mdi:pause" },
 ];
-const SOURCE_LABEL = { hverdag: "Hverdagsregel", weekend: "Weekendregel", engang: "Kun næste ladning" };
+const DAYS = [
+  ["man", "Mandag"], ["tir", "Tirsdag"], ["ons", "Onsdag"], ["tor", "Torsdag"],
+  ["fre", "Fredag"], ["lor", "Lørdag"], ["son", "Søndag"],
+];
+const SOURCE_LABEL = { engang: "Kun næste ladning", ...Object.fromEntries(DAYS.map(([k, n]) => [k, n])) };
+const TARGETS = [50, 60, 70, 75, 80, 85, 90, 95, 100];
 
 const fmtTime = (iso) =>
   new Date(iso).toLocaleTimeString("da-DK", { hour: "2-digit", minute: "2-digit" });
@@ -76,7 +81,7 @@ class LadeplanPanel extends HTMLElement {
   // Undgå at tegne om, mens brugeren trækker i en skyder eller skriver i et felt
   _interacting() {
     const a = this.shadowRoot.activeElement;
-    return this._busy || (a && (a.tagName === "INPUT"));
+    return this._busy || (a && (a.tagName === "INPUT" || a.tagName === "SELECT"));
   }
 
   _render(force = false) {
@@ -116,7 +121,10 @@ class LadeplanPanel extends HTMLElement {
     const target = d.plan ? d.plan.target : 80;
     const tone = d.status === "lader" || d.status === "lad_nu" ? "on" : d.plugged ? "idle" : "off";
     const ask = d.plugged && d.needs_soc;
-    const setAt = d.soc_set_at ? `angivet ${fmtDay(d.soc_set_at)} ${fmtTime(d.soc_set_at)}` : "ikke angivet endnu";
+    const when = d.soc_set_at ? `${fmtDay(d.soc_set_at)} ${fmtTime(d.soc_set_at)}` : null;
+    const setAt = !when ? "ikke angivet endnu"
+      : d.soc_source === "bil" ? `fra bilen ${when}` : `angivet ${when}`;
+    const limit = d.car_limit != null ? Math.round(d.car_limit) : null;
     return `<div class="card hero ${ask ? "ask" : ""}">
       <div class="row between">
         <div>
@@ -129,9 +137,10 @@ class LadeplanPanel extends HTMLElement {
       ${ask ? `<div class="ask-text">Bilen er sat i. Hvor meget strøm er der på?</div>` : ""}
       <div class="row gap">
         <input id="soc" type="range" min="0" max="100" step="1" value="${soc}" aria-label="Batteri nu">
-        <button id="soc-save" class="${ask ? "primary" : ""}">${ask ? "Gem" : "Ret"}</button>
+        <button id="soc-save" class="${ask ? "primary" : ""}">${ask ? "Gem" : d.soc_source === "bil" ? "Overstyr" : "Ret"}</button>
       </div>
-      <div class="muted small">Anslået ud fra ladningen · ${setAt}</div>
+      <div class="muted small">Anslået ud fra ladningen · ${setAt}${limit != null ? ` · bilens ladegrænse ${limit} %` : ""}</div>
+      ${limit != null && target > limit ? `<div class="note">Målet (${target} %) er højere end bilens ladegrænse (${limit} %). Bilen stopper ved ${limit} %.</div>` : ""}
     </div>`;
   }
 
@@ -218,18 +227,24 @@ class LadeplanPanel extends HTMLElement {
   }
 
   _rulesCard(d) {
-    const row = (key, title, days, icon) => {
+    const next = d.plan && d.plan.source !== "engang" ? d.plan.source : null;
+    const rows = DAYS.map(([key, name]) => {
       const r = d.rules[key];
-      return `<div class="rule bordered">
-        <div class="rt"><ha-icon icon="${icon}"></ha-icon><div><div>${title}</div><div class="muted small">${days}</div></div></div>
-        <label>Klar kl.<input data-rule="${key}" data-field="time" type="time" value="${r.time}"></label>
-        ${this._target(`rule-${key}`, r.target, key)}
+      const on = r.active !== false;
+      const opts = [...new Set([...TARGETS, r.target])].sort((a, b) => a - b)
+        .map((t) => `<option value="${t}" ${t === r.target ? "selected" : ""}>${t} %</option>`).join("");
+      return `<div class="day ${on ? "" : "off"} ${key === next ? "next" : ""}">
+        <ha-switch data-day="${key}" ${on ? "checked" : ""} aria-label="${name}"></ha-switch>
+        <span class="dn">${name}</span>
+        ${on ? `<input data-rule="${key}" type="time" value="${r.time}" aria-label="${name} klar kl.">
+          <select data-rule="${key}" aria-label="${name} mål">${opts}</select>`
+          : `<span class="muted small free">Ingen ladning</span>`}
       </div>`;
-    };
+    }).join("");
     return `<div class="card">
-      <div class="h">Faste regler</div>
-      ${row("hverdag", "Hverdag", "mandag–fredag", "mdi:briefcase-outline")}
-      ${row("weekend", "Weekend", "lørdag–søndag", "mdi:weather-sunny")}
+      <div class="row between"><div class="h">Ugeplan</div><div class="muted small">Klar kl. · mål</div></div>
+      ${rows}
+      <button id="copy-mon" class="link">Kopiér mandag til tirsdag–fredag</button>
     </div>`;
   }
 
@@ -269,6 +284,16 @@ class LadeplanPanel extends HTMLElement {
     });
 
     $$("[data-mode]").forEach((b) => b.addEventListener("click", () => this._send({ mode: b.dataset.mode })));
+
+    $$("ha-switch[data-day]").forEach((el) => el.addEventListener("change", () =>
+      this._send({ rules: { [el.dataset.day]: { active: el.checked } } })));
+    $$("select[data-rule]").forEach((el) => el.addEventListener("change", () =>
+      this._send({ rules: { [el.dataset.rule]: { target: Number(el.value) } } })));
+    $("#copy-mon")?.addEventListener("click", () => {
+      const m = this._data.rules.man;
+      const copy = { time: m.time, target: m.target, active: m.active !== false };
+      this._send({ rules: { tir: copy, ons: copy, tor: copy, fre: copy } });
+    });
 
     $$('input[type="time"]').forEach((el) => el.addEventListener("change", () => {
       if (!el.value) return;
@@ -329,6 +354,12 @@ button.primary { background:var(--primary-color); color:var(--text-primary-color
 label { display:flex; align-items:center; justify-content:space-between; font-size:14px; gap:8px; }
 .tgt { display:grid; grid-template-columns:auto 1fr; } .tgt input { grid-column:1 / -1; }
 .foot { text-align:center; font-size:12.5px; color:var(--secondary-text-color); } .foot a { color:var(--primary-color); }
+.day { display:grid; grid-template-columns:auto 1fr auto auto; align-items:center; gap:8px; padding:8px 0; border-top:1px solid var(--divider-color); }
+.day .dn { font-size:15px; } .day.off .dn { color:var(--secondary-text-color); }
+.day.next .dn { font-weight:500; color:var(--primary-color); }
+.day input[type=time] { margin-left:0; } .day .free { grid-column:3 / 5; text-align:right; }
+select { font:inherit; color:inherit; background:var(--secondary-background-color, transparent); border:1px solid var(--divider-color); border-radius:8px; padding:6px 4px; color-scheme:light dark; }
+button.link { border:none; padding:8px 0 0; color:var(--primary-color); text-align:left; }
 @media (min-width: 620px) { .rule.bordered { grid-template-columns: 1fr 1fr 1.3fr; align-items:center; } .tgt { grid-template-columns:auto 1fr; } }
 </style>`;
 

@@ -25,7 +25,7 @@ class Plan:
 
     deadline: datetime
     target: int
-    source: str  # "hverdag", "weekend" eller "engang"
+    source: str  # ugedag ("man" … "son") eller "engang"
     energy_kwh: float = 0.0  # fra nettet, inkl. tab
     hours: float = 0.0
     segments: list[tuple[datetime, datetime]] = field(default_factory=list)
@@ -58,7 +58,12 @@ def parse_hhmm(value: str) -> time:
     return time(int(hh), int(mm))
 
 
-def next_deadline(now: datetime, rules: dict, once: dict) -> tuple[datetime, int, str]:
+DAYS = ["man", "tir", "ons", "tor", "fre", "lor", "son"]
+
+
+def next_deadline(
+    now: datetime, rules: dict, once: dict
+) -> tuple[datetime, int, str] | None:
     """Find næste tidspunkt bilen skal være klar, og målet for det."""
     if once.get("active"):
         at = once.get("at")
@@ -74,13 +79,15 @@ def next_deadline(now: datetime, rules: dict, once: dict) -> tuple[datetime, int
 
     for add in range(0, 8):
         day = now + timedelta(days=add)
-        key = "weekend" if day.weekday() >= 5 else "hverdag"
-        rule = rules[key]
+        key = DAYS[day.weekday()]
+        rule = rules.get(key)
+        if not rule or not rule.get("active", True):
+            continue
         t = parse_hhmm(rule["time"])
         dt = day.replace(hour=t.hour, minute=t.minute, second=0, microsecond=0)
         if dt > now:
             return dt, int(rule["target"]), key
-    raise ValueError("Ingen deadline fundet")
+    return None  # ingen dage er slået til
 
 
 def build_plan(
@@ -137,15 +144,34 @@ def build_plan(
             plan.waiting = True
             return plan
 
-    # Billigste perioder først; ved lige pris den tidligste
+    # Billigste hele perioder først; ved lige pris den tidligste
     chosen: list[tuple[datetime, datetime, float]] = []
     remaining = plan_hours
+    used: set[datetime] = set()
     for s in sorted(window, key=lambda s: (s.price, s.start)):
+        if remaining - s.hours < -1e-6:
+            break  # billigste ledige periode er større end resten – resten lægges nedenfor
+        chosen.append((s.start, s.end, s.price))
+        used.add(s.start)
+        remaining -= s.hours
         if remaining <= 1e-6:
             break
-        use = min(s.hours, remaining)
-        chosen.append((s.start, s.start + timedelta(hours=use), s.price))
-        remaining -= use
+
+    # Resten (under én periode) lægges op ad en valgt periode, så laderen ikke
+    # skal starte for et par minutter. Ellers i den billigste ledige periode.
+    if remaining > 1e-6:
+        free = [s for s in window if s.start not in used]
+        starts = {c[0] for c in chosen}
+        ends = {c[1] for c in chosen}
+        adjacent = [s for s in free if s.end in starts or s.start in ends]
+        pool = sorted(adjacent or free, key=lambda s: (s.price, s.start))
+        if pool:
+            s = pool[0]
+            use = timedelta(hours=min(s.hours, remaining))
+            if s.end in starts:  # ligger før en valgt periode: lad i slutningen
+                chosen.append((s.end - use, s.end, s.price))
+            else:
+                chosen.append((s.start, s.start + use, s.price))
 
     plan.cost = sum((e - st).total_seconds() / 3600 * power * p for st, e, p in chosen)
 
