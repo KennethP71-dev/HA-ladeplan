@@ -29,6 +29,9 @@ from .const import (
     CONF_POWER,
     CONF_PRICE_ENTITIES,
     CONF_LIMIT_SENSOR,
+    CONF_POWER_SENSORS,
+    LIVE_THROTTLE_S,
+    PHASE_ACTIVE_W,
     CONF_SOC_SENSOR,
     SOC_FRESH_HOURS,
     DEFAULT_CAPACITY,
@@ -104,6 +107,7 @@ class LadeplanController:
         self._slots: list[Slot] = []
         self._unsubs: list = []
         self._last_command: tuple[bool, datetime] | None = None
+        self._last_live_push: datetime | None = None
 
     # ---------- konfiguration ----------
     @property
@@ -150,6 +154,12 @@ class LadeplanController:
             self._unsubs.append(
                 async_track_state_change_event(
                     self.hass, [cfg[CONF_ENERGY_SENSOR]], self._on_energy
+                )
+            )
+        if cfg.get(CONF_POWER_SENSORS):
+            self._unsubs.append(
+                async_track_state_change_event(
+                    self.hass, list(cfg[CONF_POWER_SENSORS]), self._on_power
                 )
             )
         if cfg.get(CONF_SOC_SENSOR):
@@ -199,6 +209,41 @@ class LadeplanController:
     def _on_energy(self, _event: Event) -> None:
         if self._update_soc_estimate():
             self.hass.async_create_task(self.async_refresh())
+
+    @callback
+    def _on_power(self, _event: Event) -> None:
+        now = dt_util.now()
+        if self._last_live_push and (now - self._last_live_push).total_seconds() < LIVE_THROTTLE_S:
+            return
+        self._last_live_push = now
+        async_dispatcher_send(self.hass, SIGNAL_UPDATE)
+
+    def live(self) -> dict[str, Any] | None:
+        """Aktuel effekt i alt og pr. fase ud fra effekt-sensorerne."""
+        entities = self.cfg.get(CONF_POWER_SENSORS) or []
+        if not entities:
+            return None
+        phases = []
+        for i, entity in enumerate(entities):
+            state = self.hass.states.get(entity)
+            value = _num(state)
+            if value is None:
+                phases.append({"name": f"L{i + 1}", "kw": None})
+                continue
+            unit = (state.attributes.get("unit_of_measurement") or "W").lower()
+            watt = value * 1000 if unit == "kw" else value
+            phases.append({"name": f"L{i + 1}", "kw": round(max(0.0, watt) / 1000, 2)})
+        known = [p["kw"] for p in phases if p["kw"] is not None]
+        if not known:
+            return None
+        total = sum(known)
+        active = sum(1 for kw in known if kw * 1000 >= PHASE_ACTIVE_W)
+        return {
+            "kw": round(total, 2),
+            "phases": phases if len(entities) > 1 else [],
+            "active_phases": active if len(entities) > 1 else None,
+            "charging": total * 1000 >= PHASE_ACTIVE_W,
+        }
 
     @callback
     def _on_car_soc(self, event: Event) -> None:
@@ -459,6 +504,7 @@ class LadeplanController:
             "soc_source": self.state.get("soc_source", "manuel"),
             "has_soc_sensor": bool(self.cfg.get(CONF_SOC_SENSOR)),
             "car_limit": self._car_limit(),
+            "live": self.live(),
             "needs_soc": self.state["needs_soc"],
             "rules": self.state["rules"],
             "once": self.state["once"],

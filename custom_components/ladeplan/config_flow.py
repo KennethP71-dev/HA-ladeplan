@@ -20,6 +20,7 @@ from .const import (
     CONF_POWER,
     CONF_PRICE_ENTITIES,
     CONF_LIMIT_SENSOR,
+    CONF_POWER_SENSORS,
     CONF_SOC_SENSOR,
     DEFAULT_CAPACITY,
     DEFAULT_EFFICIENCY,
@@ -51,6 +52,7 @@ def _suggestions(hass: HomeAssistant) -> dict[str, Any]:
         CONF_PLUGGED_SENSOR: _guess(hass, "binary_sensor", "monta", "cable_plugged_in"),
         CONF_ENERGY_SENSOR: None,
         CONF_SOC_SENSOR: None,
+        CONF_POWER_SENSORS: [],
         CONF_LIMIT_SENSOR: None,
         CONF_CAPACITY: DEFAULT_CAPACITY,
         CONF_POWER: DEFAULT_POWER,
@@ -80,6 +82,9 @@ def _schema(values: dict[str, Any]) -> vol.Schema:
             ),
             vol.Optional(CONF_ENERGY_SENSOR, **opt(CONF_ENERGY_SENSOR)): selector.EntitySelector(
                 selector.EntitySelectorConfig(domain="sensor", device_class="energy")
+            ),
+            vol.Optional(CONF_POWER_SENSORS, **opt(CONF_POWER_SENSORS)): selector.EntitySelector(
+                selector.EntitySelectorConfig(domain="sensor", device_class="power", multiple=True)
             ),
             vol.Optional(CONF_SOC_SENSOR, **opt(CONF_SOC_SENSOR)): selector.EntitySelector(
                 selector.EntitySelectorConfig(domain=["sensor", "number"])

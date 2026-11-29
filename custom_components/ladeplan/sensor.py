@@ -5,7 +5,7 @@ from datetime import datetime
 from typing import Any
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
-from homeassistant.const import PERCENTAGE
+from homeassistant.const import PERCENTAGE, UnitOfPower
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
@@ -24,6 +24,8 @@ async def async_setup_entry(hass: HomeAssistant, entry, async_add_entities: AddE
             CostSensor(ctrl),
         ]
     )
+    if ctrl.cfg.get("power_sensors"):
+        async_add_entities([PowerSensor(ctrl)])
 
 
 class StatusSensor(LadeplanEntity, SensorEntity):
@@ -102,3 +104,26 @@ class CostSensor(LadeplanEntity, SensorEntity):
     @property
     def native_value(self) -> float | None:
         return round(self.ctrl.plan.cost, 2) if self.ctrl.plan else None
+
+
+class PowerSensor(LadeplanEntity, SensorEntity):
+    _attr_device_class = SensorDeviceClass.POWER
+    _attr_native_unit_of_measurement = UnitOfPower.KILO_WATT
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_suggested_display_precision = 1
+
+    def __init__(self, ctrl) -> None:
+        super().__init__(ctrl, "power", "Ladeeffekt")
+
+    @property
+    def native_value(self) -> float | None:
+        live = self.ctrl.live()
+        return live["kw"] if live else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        live = self.ctrl.live() or {}
+        attrs: dict[str, Any] = {"faser": live.get("active_phases")}
+        for p in live.get("phases", []):
+            attrs[p["name"].lower()] = p["kw"]
+        return attrs

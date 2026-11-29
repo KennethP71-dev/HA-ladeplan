@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 DOMAIN = "ladeplan"
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 
 PANEL_URL = "ladeplan"
 STATIC_URL = "/ladeplan_static"
@@ -23,6 +23,12 @@ CONF_EFFICIENCY = "efficiency"
 CONF_NOTIFY = "notify_service"
 CONF_SOC_SENSOR = "soc_sensor"
 CONF_LIMIT_SENSOR = "limit_sensor"
+CONF_POWER_SENSORS = "power_sensors"
+
+# En fase regnes som aktiv over denne effekt (W)
+PHASE_ACTIVE_W = 300
+# Panelet opdateres højst så ofte ved ændringer i effekt (sekunder)
+LIVE_THROTTLE_S = 5
 
 # Bilens batteri-sensor regnes for frisk så længe efter sidste opdatering
 SOC_FRESH_HOURS = 6
