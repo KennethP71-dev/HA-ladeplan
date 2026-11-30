@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 DOMAIN = "ladeplan"
-VERSION = "0.6.0"
+VERSION = "0.6.1"
 
 PANEL_URL = "ladeplan"
 STATIC_URL = "/ladeplan_static"
@@ -74,4 +74,4 @@ COMMAND_COOLDOWN_S = 180
 # Efter en afvisning fra laderen ventes så længe, før der prøves automatisk igen
 FAIL_COOLDOWN_S = 600
 # Så længe ventes på, at laderen bekræfter en kommando
-CONFIRM_TIMEOUT_S = 300
+CONFIRM_TIMEOUT_S = 330  # Monta giver selv op efter 5 min uden bil

@@ -176,7 +176,7 @@ class LadeplanPanel extends HTMLElement {
       return {
         title: "Start ladning nu?",
         body: "Ladeplan sender en start til laderen med det samme. Den lader uden at se på prisen, til bilen er fuld eller kablet tages ud."
-          + (d.plugged ? "" : " Laderen melder ikke bilen endnu, men starten sendes alligevel – det svarer til at swipe i Monta-appen."),
+          + (d.plugged ? "" : " Laderen melder ikke bilen endnu, men starten sendes alligevel – det svarer til at swipe i Monta-appen. Sæt kablet i inden for 5 minutter."),
         ok: "Start ladning", icon: "mdi:lightning-bolt",
       };
     }
@@ -220,7 +220,7 @@ class LadeplanPanel extends HTMLElement {
     if (!c.by_user && c.phase === "confirmed") return "";
     const start = c.action === "start";
     const labels = start
-      ? ["Sender start til laderen", "Monta har modtaget", "Laderen lader"]
+      ? ["Sender start til laderen", "Monta har modtaget – venter på bilen", "Laderen lader"]
       : ["Sender stop til laderen", "Monta har modtaget", "Laderen er stoppet"];
     const order = { sending: 0, sent: 1, confirmed: 3, failed: 1, timeout: 2 };
     const reached = order[c.phase] ?? 0;
@@ -235,9 +235,9 @@ class LadeplanPanel extends HTMLElement {
     };
     const head = c.phase === "confirmed" ? (start ? "Ladningen er startet" : "Ladningen er stoppet")
       : c.phase === "failed" ? "Laderen afviste kommandoen"
-      : c.phase === "timeout" ? "Ingen bekræftelse fra laderen"
+      : c.phase === "timeout" ? (start ? "Ingen bil tilsluttet" : "Ingen bekræftelse fra laderen")
       : start ? "Starter ladning…" : "Stopper ladning…";
-    const retry = c.phase === "failed" || c.phase === "timeout";
+    const retry = c.phase === "failed" || (c.phase === "timeout" && !start);
     return `<div class="card cmd ${c.phase}">
       <div class="row between"><div class="h">${head}</div><div class="muted small">${fmtTime(c.at)}</div></div>
       ${[0, 1, 2].map(step).join("")}

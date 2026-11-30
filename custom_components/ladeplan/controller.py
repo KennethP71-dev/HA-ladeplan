@@ -517,27 +517,45 @@ class LadeplanController:
             self._set_command("failed", text)
             return
         self._fail_until = None
-        if self._charger_on() == on:
-            self._set_command("confirmed")
-        else:
-            self._set_command("sent")
+        self._set_command("sent")
+        self._check_command()
 
     def _check_command(self) -> None:
         """Bekræft eller giv op på en afsendt kommando."""
         cmd = self.command
         if not cmd or cmd["phase"] not in ("sending", "sent"):
             return
+        if cmd["phase"] == "sending":
+            return
         on = cmd["action"] == "start"
         live = self.live()
-        if self._charger_on() == on or (on and live and live["charging"]):
+        if on:
+            # Monta melder "on", allerede mens den venter på en bil – med
+            # effektmåling regnes en start først som bekræftet, når der løber strøm.
+            confirmed = live["charging"] if live else self._charger_on()
+        else:
+            confirmed = not self._charger_on() or (live is not None and not live["charging"])
+        if confirmed:
             self._set_command("confirmed")
             return
         sent = _parse_dt(cmd["at"])
-        if sent and (dt_util.now() - sent).total_seconds() > CONFIRM_TIMEOUT_S:
+        if not sent or (dt_util.now() - sent).total_seconds() <= CONFIRM_TIMEOUT_S:
+            return
+        if on and self.state["mode"] == MODE_NOW:
+            # Ingen bil nåede at blive sat i – tilbage til planen, så næste bil
+            # ikke starter med det samme.
+            self.state["mode"] = MODE_SMART
+            self.state["manual_start"] = None
             self._set_command(
                 "timeout",
-                "Laderen har ikke bekræftet efter 5 minutter. Tjek Monta-appen.",
+                "Ingen bil tilsluttet inden for 5 minutter – tilbage til Smart.",
             )
+            self.hass.async_create_task(self.async_refresh(save=True))
+            return
+        self._set_command(
+            "timeout",
+            "Laderen har ikke bekræftet efter 5 minutter. Tjek Monta-appen.",
+        )
 
     async def _notify_plugged(self) -> None:
         service = (self.cfg.get(CONF_NOTIFY) or "").strip()
