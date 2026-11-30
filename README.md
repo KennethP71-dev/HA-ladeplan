@@ -6,6 +6,7 @@ Enkel smart-ladning af én elbil på én lader i Home Assistant – med eget pan
 - **Ugeplan:** én regel pr. ugedag med "klar kl." og mål i % – eller ingen ladning den dag.
 - **Kun næste ladning:** overstyrer reglen én gang (fx 100 % kl. 06 før en tur) og slår sig selv fra bagefter.
 - **Batteri nu:** hentes fra en valgfri batteri-sensor i bilen (fx VW EU Data Act). Uden sensor, eller når den er forældet, angives det med en skyder, når bilen sættes i. Under ladning anslås niveauet ud fra en energimåler.
+- **Ladehastighed:** viser aktuel effekt i kW og antal aktive faser, når der lades (valgfri effekt-sensorer pr. fase).
 - **Bilens ladegrænse:** vises i panelet med en advarsel, hvis målet er højere.
 - **Billigste perioder:** vælger de billigste 15-minutters perioder frem til deadline. Mangler morgendagens priser, venter planen, til de kommer (medmindre tiden ellers bliver for kort).
 - Styrer laderen via en almindelig switch (fx Monta *Start/Stop* fra `hass-monta`).
@@ -24,6 +25,7 @@ Opsætningen foreslår selv Strømligning-priser og Monta-entiteter, hvis de fin
 | Laderens start/stop | `switch.<lader>_start_stop` |
 | Kabel tilsluttet | `binary_sensor.<lader>_cable_plugged_in` |
 | Energimåler | En kWh-total for laderen (fx en Shelly 3EM) |
+| Effekt pr. fase | Tre effekt-sensorer for L1, L2, L3 – eller én samlet |
 | Bilens batteri-sensor | Batteriniveau i % fra bilen |
 | Bilens ladegrænse | Ladegrænse i % fra bilen |
 
@@ -41,6 +43,7 @@ Slå laderens egen smart-ladning/planlægning fra i leverandørens app, ellers k
 | `sensor.ladeplan_naeste_start` | Start på næste ladeperiode |
 | `sensor.ladeplan_klar_kl` | Næste deadline |
 | `sensor.ladeplan_forventet_pris` | Forventet pris for planen |
+| `sensor.ladeplan_ladeeffekt` | Aktuel effekt i kW, faser i attributterne |
 | `binary_sensor.ladeplan_ladevindue` | Tændt, mens planen siger lad |
 
 ## Websocket

@@ -100,8 +100,14 @@ def build_plan(
     capacity: float,
     power: float,
     efficiency: float,
+    continuing: bool = False,
 ) -> Plan:
-    """Vælg de billigste perioder frem til deadline."""
+    """Find den billigste sammenhængende blok frem til deadline.
+
+    Ladningen lægges i én blok, fordi Monta ikke altid vil starte igen på en
+    session, der er stoppet (412 Precondition Failed). Er der allerede gang i en
+    ladning (continuing), fortsætter blokken fra nu.
+    """
     plan = Plan(deadline=deadline, target=target, source=source)
 
     battery_kwh = max(0.0, capacity * (target - soc) / 100)
@@ -144,52 +150,43 @@ def build_plan(
             plan.waiting = True
             return plan
 
-    # Billigste hele perioder først; ved lige pris den tidligste
-    chosen: list[tuple[datetime, datetime, float]] = []
-    remaining = plan_hours
-    used: set[datetime] = set()
-    for s in sorted(window, key=lambda s: (s.price, s.start)):
-        if remaining - s.hours < -1e-6:
-            break  # billigste ledige periode er større end resten – resten lægges nedenfor
-        chosen.append((s.start, s.end, s.price))
-        used.add(s.start)
-        remaining -= s.hours
-        if remaining <= 1e-6:
-            break
+    def block(i: int) -> tuple[float, datetime] | None:
+        """Pris og sluttid for en sammenhængende blok, der starter i periode i."""
+        remaining, cost, prev_end = plan_hours, 0.0, window[i].start
+        for s in window[i:]:
+            if abs((s.start - prev_end).total_seconds()) > 1:
+                return None  # hul i priserne
+            use = min(s.hours, remaining)
+            cost += use * power * s.price
+            remaining -= use
+            prev_end = s.start + timedelta(hours=use)
+            if remaining <= 1e-6:
+                return cost, prev_end
+        return None
 
-    # Resten (under én periode) lægges op ad en valgt periode, så laderen ikke
-    # skal starte for et par minutter. Ellers i den billigste ledige periode.
-    if remaining > 1e-6:
-        free = [s for s in window if s.start not in used]
-        starts = {c[0] for c in chosen}
-        ends = {c[1] for c in chosen}
-        adjacent = [s for s in free if s.end in starts or s.start in ends]
-        pool = sorted(adjacent or free, key=lambda s: (s.price, s.start))
-        if pool:
-            s = pool[0]
-            use = timedelta(hours=min(s.hours, remaining))
-            if s.end in starts:  # ligger før en valgt periode: lad i slutningen
-                chosen.append((s.end - use, s.end, s.price))
-            else:
-                chosen.append((s.start, s.start + use, s.price))
+    candidates = [0] if continuing else range(len(window))
+    best: tuple[float, int, datetime] | None = None
+    for i in candidates:
+        found = block(i)
+        if found and (best is None or found[0] < best[0] - 1e-9):
+            best = (found[0], i, found[1])
 
-    plan.cost = sum((e - st).total_seconds() / 3600 * power * p for st, e, p in chosen)
+    now_block = block(0)
+    plan.cost_now = now_block[0] if now_block else 0.0
 
-    # Sammenlign med at lade fra nu af
-    remaining = plan_hours
-    for s in window:
-        if remaining <= 1e-6:
-            break
-        use = min(s.hours, remaining)
-        plan.cost_now += use * power * s.price
-        remaining -= use
+    if best is None:
+        # Kan ikke nås i én blok: lad fra nu og hele vejen
+        start_at = window[0].start
+        end_at = start_at
+        for s in window:
+            if abs((s.start - end_at).total_seconds()) > 1:
+                break
+            plan.cost += s.hours * power * s.price
+            end_at = s.end
+        plan.cost_now = plan.cost
+        plan.segments = [(start_at, end_at)]
+        return plan
 
-    # Slå tilstødende segmenter sammen
-    merged: list[list[datetime]] = []
-    for st, e, _ in sorted(chosen):
-        if merged and abs((st - merged[-1][1]).total_seconds()) < 1:
-            merged[-1][1] = e
-        else:
-            merged.append([st, e])
-    plan.segments = [(a, b) for a, b in merged]
+    plan.cost = best[0]
+    plan.segments = [(window[best[1]].start, best[2])]
     return plan

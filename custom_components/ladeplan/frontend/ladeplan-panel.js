@@ -94,14 +94,17 @@ class LadeplanPanel extends HTMLElement {
     root.innerHTML = `${STYLE}${this._toolbar()}<div class="wrap">
       ${this._hero(d)}
       ${this._modes(d)}
+      ${this._commandCard(d)}
       ${this._planCard(d)}
       ${this._onceCard(d)}
       ${this._rulesCard(d)}
       <div class="foot">Batteri ${d.capacity} kWh · ${d.power} kW ·
         <a href="/config/integrations/integration/ladeplan">Indstillinger</a></div>
-    </div>`;
+    </div>${this._confirmSheet(d)}`;
     this._wireMenu();
     this._wire();
+    clearTimeout(this._hideTimer);
+    if (d.command) this._hideTimer = setTimeout(() => this._render(), 30000);
   }
 
   _toolbar() {
@@ -166,6 +169,83 @@ class LadeplanPanel extends HTMLElement {
     </div>`;
   }
 
+  _confirmText(d, mode) {
+    const charging = d.charger_on || (d.live && d.live.charging);
+    const seg = d.plan && d.plan.segments && d.plan.segments[0];
+    if (mode === "lad_nu") {
+      return {
+        title: "Start ladning nu?",
+        body: "Ladeplan sender en start til laderen med det samme. Den lader uden at se på prisen, til bilen er fuld eller kablet tages ud."
+          + (d.plugged ? "" : " Laderen melder ikke bilen endnu, men starten sendes alligevel – det svarer til at swipe i Monta-appen."),
+        ok: "Start ladning", icon: "mdi:lightning-bolt",
+      };
+    }
+    if (mode === "fra") {
+      return {
+        title: "Slå ladning fra?",
+        body: (charging ? "Ladningen stoppes nu. " : "") + "Der lades ikke, før du vælger Smart eller Lad nu igen.",
+        ok: charging ? "Stop ladning" : "Slå fra", icon: "mdi:pause", danger: true,
+      };
+    }
+    return {
+      title: "Følg ladeplanen?",
+      body: charging && seg && new Date(seg[0]) > new Date()
+        ? `Ladningen stoppes nu og fortsætter i de billige timer fra kl. ${fmtTime(seg[0])}.`
+        : "Laderen styres igen efter ugeplanen og elprisen.",
+      ok: "Følg planen", icon: "mdi:auto-fix",
+    };
+  }
+
+  _confirmSheet(d) {
+    if (!this._confirm) return "";
+    const t = this._confirmText(d, this._confirm);
+    return `<div class="scrim" id="scrim"></div>
+      <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
+        <ha-icon class="sheet-icon ${t.danger ? "danger" : ""}" icon="${t.icon}"></ha-icon>
+        <div class="sheet-title" id="sheet-title">${t.title}</div>
+        <div class="muted">${t.body}</div>
+        <div class="sheet-actions">
+          <button id="confirm-cancel">Annuller</button>
+          <button id="confirm-ok" class="primary ${t.danger ? "danger" : ""}">${t.ok}</button>
+        </div>
+      </div>`;
+  }
+
+  _commandCard(d) {
+    const c = d.command;
+    if (!c) return "";
+    const age = (Date.now() - new Date(c.updated).getTime()) / 1000;
+    if (c.phase === "confirmed" && age > 120) return "";
+    if ((c.phase === "failed" || c.phase === "timeout") && age > 1800) return "";
+    if (!c.by_user && c.phase === "confirmed") return "";
+    const start = c.action === "start";
+    const labels = start
+      ? ["Sender start til laderen", "Monta har modtaget", "Laderen lader"]
+      : ["Sender stop til laderen", "Monta har modtaget", "Laderen er stoppet"];
+    const order = { sending: 0, sent: 1, confirmed: 3, failed: 1, timeout: 2 };
+    const reached = order[c.phase] ?? 0;
+    const step = (i) => {
+      let cls = "todo", icon = "mdi:circle-outline";
+      if (i < reached) { cls = "done"; icon = "mdi:check-circle"; }
+      else if (i === reached && c.phase === "failed") { cls = "bad"; icon = "mdi:close-circle"; }
+      else if (i === reached && c.phase === "timeout") { cls = "warn"; icon = "mdi:alert-circle"; }
+      else if (i === reached) { cls = "active"; icon = "mdi:loading"; }
+      if (c.phase === "sending" && i === 0) { cls = "active"; icon = "mdi:loading"; }
+      return `<div class="step ${cls}"><ha-icon icon="${icon}"></ha-icon><span>${labels[i]}</span></div>`;
+    };
+    const head = c.phase === "confirmed" ? (start ? "Ladningen er startet" : "Ladningen er stoppet")
+      : c.phase === "failed" ? "Laderen afviste kommandoen"
+      : c.phase === "timeout" ? "Ingen bekræftelse fra laderen"
+      : start ? "Starter ladning…" : "Stopper ladning…";
+    const retry = c.phase === "failed" || c.phase === "timeout";
+    return `<div class="card cmd ${c.phase}">
+      <div class="row between"><div class="h">${head}</div><div class="muted small">${fmtTime(c.at)}</div></div>
+      ${[0, 1, 2].map(step).join("")}
+      ${c.error ? `<div class="note">${esc(c.error)}</div>` : ""}
+      ${retry ? `<button id="cmd-retry" class="primary">Prøv igen</button>` : ""}
+    </div>`;
+  }
+
   _modes(d) {
     return `<div class="seg">${MODES.map((m) => `
       <button class="${d.mode === m.key ? "sel" : ""}" data-mode="${m.key}">
@@ -177,7 +257,12 @@ class LadeplanPanel extends HTMLElement {
     if (!p) return "";
     let main, sub;
     if (d.mode === "fra") { main = "Slået fra"; sub = "Laderen lader ikke, før du vælger Smart eller Lad nu."; }
-    else if (d.mode === "lad_nu") { main = "Lader med det samme"; sub = "Skifter tilbage til Smart, når kablet tages ud."; }
+    else if (d.mode === "lad_nu") {
+      main = "Lader med det samme";
+      sub = d.manual_start
+        ? `Startet i Monta-appen kl. ${fmtTime(d.manual_start)}. Skifter tilbage til Smart, når kablet tages ud.`
+        : "Skifter tilbage til Smart, når kablet tages ud.";
+    }
     else if (p.full) { main = `Når ${p.target} %`; sub = "Der skal ikke lades mere før næste deadline."; }
     else if (p.waiting) { main = "Venter på priser"; sub = "Planen lægges, når morgendagens priser kommer (ca. kl. 13)."; }
     else if (p.segments.length) {
@@ -305,7 +390,22 @@ class LadeplanPanel extends HTMLElement {
       this._send({ soc: v });
     });
 
-    $$("[data-mode]").forEach((b) => b.addEventListener("click", () => this._send({ mode: b.dataset.mode })));
+    $$("[data-mode]").forEach((b) => b.addEventListener("click", () => {
+      if (b.dataset.mode === this._data.mode) return;
+      this._confirm = b.dataset.mode;
+      this._render(true);
+      this.shadowRoot.getElementById("confirm-ok")?.focus();
+    }));
+    const close = () => { this._confirm = null; this._render(true); };
+    $("#confirm-cancel")?.addEventListener("click", close);
+    $("#scrim")?.addEventListener("click", close);
+    $("#confirm-ok")?.addEventListener("click", () => {
+      const mode = this._confirm;
+      this._confirm = null;
+      this._render(true);
+      this._send({ mode });
+    });
+    $("#cmd-retry")?.addEventListener("click", () => this._send({ retry: true }));
 
     $$("ha-switch[data-day]").forEach((el) => el.addEventListener("change", () =>
       this._send({ rules: { [el.dataset.day]: { active: el.checked } } })));
@@ -357,6 +457,26 @@ const STYLE = `<style>
 .ph .pbar div { height:100%; background:var(--disabled-text-color, #9e9e9e); }
 .ph.on .pbar div { background:var(--lp-on); } .ph.on { color:var(--primary-text-color); }
 .ph .pkw { text-align:right; }
+.cmd .step { display:flex; align-items:center; gap:10px; font-size:14px; padding:2px 0; color:var(--secondary-text-color); }
+.cmd .step ha-icon { --mdc-icon-size:20px; }
+.cmd .step.done { color:var(--primary-text-color); } .cmd .step.done ha-icon { color:var(--lp-on); }
+.cmd .step.active { color:var(--primary-text-color); } .cmd .step.active ha-icon { color:var(--primary-color); animation:spin 1s linear infinite; }
+.cmd .step.bad ha-icon { color:var(--error-color, #db4437); } .cmd .step.bad { color:var(--primary-text-color); }
+.cmd .step.warn ha-icon { color:var(--warning-color, #ffa600); }
+.cmd.failed { border-color:var(--error-color, #db4437); }
+.cmd button { align-self:flex-start; margin-top:4px; }
+@keyframes spin { to { transform:rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .cmd .step.active ha-icon { animation:none; } }
+.scrim { position:fixed; inset:0; background:rgba(0,0,0,.45); z-index:10; }
+.sheet { position:fixed; left:50%; bottom:0; transform:translateX(-50%); width:min(560px, 100%); box-sizing:border-box; z-index:11;
+  background:var(--ha-card-background, var(--card-background-color)); border-radius:16px 16px 0 0; padding:20px 20px calc(20px + env(safe-area-inset-bottom, 0px));
+  display:flex; flex-direction:column; gap:10px; box-shadow:0 -4px 24px rgba(0,0,0,.25); }
+@media (min-width: 620px) { .sheet { bottom:auto; top:50%; transform:translate(-50%, -50%); border-radius:16px; width:420px; } }
+.sheet-icon { --mdc-icon-size:32px; color:var(--primary-color); } .sheet-icon.danger { color:var(--error-color, #db4437); }
+.sheet-title { font-size:20px; font-weight:500; }
+.sheet-actions { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:8px; }
+.sheet-actions button { padding:12px; }
+button.primary.danger { background:var(--error-color, #db4437); border-color:var(--error-color, #db4437); }
 .ask-text { font-weight:500; margin-top:4px; }
 input[type=range] { flex:1; width:100%; accent-color:var(--primary-color); min-height:32px; }
 input[type=time] { font:inherit; color:inherit; background:var(--secondary-background-color, transparent); border:1px solid var(--divider-color);

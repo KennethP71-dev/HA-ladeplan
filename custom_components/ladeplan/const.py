@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 DOMAIN = "ladeplan"
-VERSION = "0.4.0"
+VERSION = "0.6.0"
 
 PANEL_URL = "ladeplan"
 STATIC_URL = "/ladeplan_static"
@@ -71,3 +71,7 @@ DAYS = ["man", "tir", "ons", "tor", "fre", "lor", "son"]
 
 # Kommandoer til laderen gentages højst så ofte (Monta poller ca. hvert 2. min)
 COMMAND_COOLDOWN_S = 180
+# Efter en afvisning fra laderen ventes så længe, før der prøves automatisk igen
+FAIL_COOLDOWN_S = 600
+# Så længe ventes på, at laderen bekræfter en kommando
+CONFIRM_TIMEOUT_S = 300

@@ -118,6 +118,7 @@ def ws_subscribe(hass: HomeAssistant, connection: websocket_api.ActiveConnection
         vol.Optional("soc"): vol.Coerce(float),
         vol.Optional("rules"): dict,
         vol.Optional("once"): dict,
+        vol.Optional("retry"): bool,
     }
 )
 @websocket_api.async_response

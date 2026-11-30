@@ -19,6 +19,8 @@ from homeassistant.util import dt as dt_util
 
 from .const import (
     COMMAND_COOLDOWN_S,
+    CONFIRM_TIMEOUT_S,
+    FAIL_COOLDOWN_S,
     CONF_CAPACITY,
     CONF_CHARGER_SWITCH,
     CONF_EFFICIENCY,
@@ -108,6 +110,9 @@ class LadeplanController:
         self._unsubs: list = []
         self._last_command: tuple[bool, datetime] | None = None
         self._last_live_push: datetime | None = None
+        # Seneste kommando til laderen og hvor langt den er nået (vises i panelet)
+        self.command: dict[str, Any] | None = None
+        self._fail_until: datetime | None = None
 
     # ---------- konfiguration ----------
     @property
@@ -143,6 +148,12 @@ class LadeplanController:
         if watch:
             self._unsubs.append(
                 async_track_state_change_event(self.hass, watch, self._on_prices)
+            )
+        if cfg.get(CONF_CHARGER_SWITCH):
+            self._unsubs.append(
+                async_track_state_change_event(
+                    self.hass, [cfg[CONF_CHARGER_SWITCH]], self._on_charger
+                )
             )
         if cfg.get(CONF_PLUGGED_SENSOR):
             self._unsubs.append(
@@ -188,6 +199,26 @@ class LadeplanController:
         self.hass.async_create_task(self.async_refresh())
 
     @callback
+    def _on_charger(self, event: Event) -> None:
+        """Startes ladningen udefra (fx swipe i Monta-appen), respekteres det som 'Lad nu'."""
+        new = event.data.get("new_state")
+        old = event.data.get("old_state")
+        self._check_command()
+        if new is None or old is None or new.state != STATE_ON or old.state == STATE_ON:
+            return
+        if old.state in (STATE_UNKNOWN, STATE_UNAVAILABLE):
+            return  # genstart eller forbindelse tilbage – ikke en manuel start
+        if self._last_command:
+            last_on, at = self._last_command
+            if last_on and (dt_util.now() - at).total_seconds() < 900:
+                return  # det var Ladeplan selv
+        if self.state["mode"] == MODE_SMART:
+            _LOGGER.info("Ladeplan: ladning startet udefra – skifter til Lad nu")
+            self.state["mode"] = MODE_NOW
+            self.state["manual_start"] = dt_util.now().isoformat()
+            self.hass.async_create_task(self.async_refresh(save=True))
+
+    @callback
     def _on_plugged(self, event: Event) -> None:
         new = event.data.get("new_state")
         old = event.data.get("old_state")
@@ -203,6 +234,7 @@ class LadeplanController:
             self.state["needs_soc"] = False
             if self.state["mode"] == MODE_NOW:
                 self.state["mode"] = MODE_SMART
+            self.state["manual_start"] = None
         self.hass.async_create_task(self.async_refresh(save=True))
 
     @callback
@@ -216,6 +248,7 @@ class LadeplanController:
         if self._last_live_push and (now - self._last_live_push).total_seconds() < LIVE_THROTTLE_S:
             return
         self._last_live_push = now
+        self._check_command()
         async_dispatcher_send(self.hass, SIGNAL_UPDATE)
 
     def live(self) -> dict[str, Any] | None:
@@ -285,6 +318,7 @@ class LadeplanController:
 
     async def _on_tick(self, _now: datetime) -> None:
         self._update_soc_estimate()
+        self._check_command()
         await self.async_refresh()
 
     # ---------- data ----------
@@ -366,12 +400,14 @@ class LadeplanController:
         if found is None:
             self.plan = None
             mode = self.state["mode"]
-            if not self.plugged:
+            if mode == MODE_NOW:
+                self.status, want = ST_NOW, (True if self.plugged else None)
+            elif mode == MODE_OFF:
+                self.status, want = ST_OFF, (False if self.plugged else None)
+            elif not self.plugged:
                 self.status, want = ST_UNPLUGGED, None
-            elif mode == MODE_NOW:
-                self.status, want = ST_NOW, True
             else:
-                self.status, want = (ST_OFF if mode == MODE_OFF else ST_NORULE), False
+                self.status, want = ST_NORULE, False
             if want is not None:
                 await self._command(want)
             if save:
@@ -379,6 +415,7 @@ class LadeplanController:
             async_dispatcher_send(self.hass, SIGNAL_UPDATE)
             return
         deadline, target, source = found
+        continuing = self.status == ST_CHARGING and self._charger_on()
         self.plan = build_plan(
             now,
             self._slots,
@@ -389,16 +426,17 @@ class LadeplanController:
             self.capacity,
             self.power,
             self.efficiency,
+            continuing=continuing,
         )
 
         mode = self.state["mode"]
         want: bool | None
-        if not self.plugged:
-            self.status, want = ST_UNPLUGGED, None
-        elif mode == MODE_OFF:
-            self.status, want = ST_OFF, False
+        if mode == MODE_OFF:
+            self.status, want = ST_OFF, (False if self.plugged else None)
         elif mode == MODE_NOW:
-            self.status, want = ST_NOW, True
+            self.status, want = ST_NOW, (True if self.plugged else None)
+        elif not self.plugged:
+            self.status, want = ST_UNPLUGGED, None
         elif self.plan.full:
             self.status, want = ST_FULL, False
         elif self.plan.charging_at(now):
@@ -415,26 +453,91 @@ class LadeplanController:
             await self.store.async_save(self.state)
         async_dispatcher_send(self.hass, SIGNAL_UPDATE)
 
-    async def _command(self, on: bool) -> None:
+    def _charger_on(self) -> bool:
+        state = self.hass.states.get(self.cfg.get(CONF_CHARGER_SWITCH) or "")
+        return state is not None and state.state == STATE_ON
+
+    def _set_command(self, phase: str, error: str | None = None) -> None:
+        if self.command is None:
+            return
+        self.command.update(phase=phase, error=error, updated=dt_util.now().isoformat())
+        async_dispatcher_send(self.hass, SIGNAL_UPDATE)
+
+    async def _command(self, on: bool, force: bool = False, by_user: bool = False) -> None:
+        """Send start/stop til laderen og følg med i, om den bliver udført.
+
+        force: send selv om laderen ser ud til allerede at være i den tilstand
+        eller Montas kabel-sensor ikke melder bilen (brugerens eget valg).
+        """
         entity = self.cfg.get(CONF_CHARGER_SWITCH)
         if not entity:
             return
         state = self.hass.states.get(entity)
-        if state is None or state.state in (STATE_UNKNOWN, STATE_UNAVAILABLE):
+        if state is None or state.state == STATE_UNAVAILABLE:
             return
         is_on = state.state == STATE_ON
         now = dt_util.now()
-        if is_on == on:
+        if not force:
+            if is_on == on:
+                return
+            if self._fail_until and now < self._fail_until:
+                return  # laderen afviste for nylig – vent før næste automatiske forsøg
+            if self._last_command:
+                last_on, at = self._last_command
+                if last_on == on and (now - at).total_seconds() < COMMAND_COOLDOWN_S:
+                    return  # venter på at laderen melder tilbage
+        elif is_on == on and on:
+            # Lader allerede – intet at sende, men vis det som bekræftet
+            self.command = {
+                "action": "start", "phase": "confirmed", "error": None, "by_user": by_user,
+                "at": now.isoformat(), "updated": now.isoformat(),
+            }
+            async_dispatcher_send(self.hass, SIGNAL_UPDATE)
             return
-        if self._last_command:
-            last_on, at = self._last_command
-            if last_on == on and (now - at).total_seconds() < COMMAND_COOLDOWN_S:
-                return  # venter på at laderen melder tilbage
+
         self._last_command = (on, now)
+        self.command = {
+            "action": "start" if on else "stop",
+            "phase": "sending",
+            "error": None,
+            "by_user": by_user,
+            "at": now.isoformat(),
+            "updated": now.isoformat(),
+        }
+        async_dispatcher_send(self.hass, SIGNAL_UPDATE)
         _LOGGER.info("Ladeplan: %s lader (%s)", "starter" if on else "stopper", entity)
-        await self.hass.services.async_call(
-            "switch", "turn_on" if on else "turn_off", {"entity_id": entity}, blocking=False
-        )
+        try:
+            await self.hass.services.async_call(
+                "switch", "turn_on" if on else "turn_off", {"entity_id": entity}, blocking=True
+            )
+        except Exception as err:  # noqa: BLE001 – vi vil vise alle fejl i panelet
+            self._fail_until = now + timedelta(seconds=FAIL_COOLDOWN_S)
+            text = _explain_error(err, on)
+            _LOGGER.warning("Ladeplan: laderen afviste %s: %s", "start" if on else "stop", text)
+            self._set_command("failed", text)
+            return
+        self._fail_until = None
+        if self._charger_on() == on:
+            self._set_command("confirmed")
+        else:
+            self._set_command("sent")
+
+    def _check_command(self) -> None:
+        """Bekræft eller giv op på en afsendt kommando."""
+        cmd = self.command
+        if not cmd or cmd["phase"] not in ("sending", "sent"):
+            return
+        on = cmd["action"] == "start"
+        live = self.live()
+        if self._charger_on() == on or (on and live and live["charging"]):
+            self._set_command("confirmed")
+            return
+        sent = _parse_dt(cmd["at"])
+        if sent and (dt_util.now() - sent).total_seconds() > CONFIRM_TIMEOUT_S:
+            self._set_command(
+                "timeout",
+                "Laderen har ikke bekræftet efter 5 minutter. Tjek Monta-appen.",
+            )
 
     async def _notify_plugged(self) -> None:
         service = (self.cfg.get(CONF_NOTIFY) or "").strip()
@@ -459,8 +562,11 @@ class LadeplanController:
 
     # ---------- opdateringer fra panelet ----------
     async def async_update(self, data: dict[str, Any]) -> None:
+        mode_changed = False
         if "mode" in data and data["mode"] in MODES:
+            mode_changed = data["mode"] != self.state["mode"]
             self.state["mode"] = data["mode"]
+            self.state["manual_start"] = None
         if "soc" in data:
             soc = max(0.0, min(100.0, float(data["soc"])))
             self.state.update(
@@ -480,6 +586,16 @@ class LadeplanController:
                 self.state["once"]["active"] = bool(once["active"])
             self.state["once"].update(_clean_rule(once))
             self.state["once"]["at"] = None  # beregnes forfra ved næste refresh
+
+        # Brugerens eget valg udføres med det samme – også selv om Monta endnu
+        # ikke melder kablet (fx en bil, der venter på godkendelse).
+        mode = self.state["mode"]
+        if data.get("retry") and self.command:
+            await self._command(self.command["action"] == "start", force=True, by_user=True)
+        elif mode_changed and mode == MODE_NOW:
+            await self._command(True, force=True, by_user=True)
+        elif mode_changed and mode == MODE_OFF and self._charger_on():
+            await self._command(False, force=True, by_user=True)
         await self.async_refresh(save=True)
 
     # ---------- til panel og entiteter ----------
@@ -502,9 +618,11 @@ class LadeplanController:
             "soc": self.state["soc"],
             "soc_set_at": self.state["soc_set_at"],
             "soc_source": self.state.get("soc_source", "manuel"),
+            "manual_start": self.state.get("manual_start"),
             "has_soc_sensor": bool(self.cfg.get(CONF_SOC_SENSOR)),
             "car_limit": self._car_limit(),
             "live": self.live(),
+            "command": self.command,
             "needs_soc": self.state["needs_soc"],
             "rules": self.state["rules"],
             "once": self.state["once"],
@@ -553,3 +671,25 @@ def _clean_rule(rule: dict[str, Any]) -> dict[str, Any]:
     if "target" in rule:
         out["target"] = max(10, min(100, int(rule["target"])))
     return out
+
+
+def _explain_error(err: BaseException, on: bool) -> str:
+    """Gør laderens fejl forståelig."""
+    chain, seen = [], err
+    while seen is not None and len(chain) < 6:
+        chain.append(str(seen))
+        seen = seen.__cause__ or seen.__context__
+    text = " ".join(chain)
+    if "412" in text:
+        if on:
+            return (
+                "Monta afviste start (412). Laderen lader måske allerede, "
+                "eller sessionen er afsluttet. Tag kablet ud og sæt det i igen, "
+                "eller start i Monta-appen."
+            )
+        return "Monta afviste stop (412). Ladningen er måske allerede stoppet."
+    if "401" in text or "403" in text:
+        return "Monta afviste adgangen. Tjek klient-ID og hemmelighed i Monta-integrationen."
+    if "timeout" in text.lower() or "TimeoutError" in text:
+        return "Monta svarede ikke i tide. Prøv igen om lidt."
+    return f"Laderen svarede med en fejl: {chain[-1] if chain else err}"
