@@ -203,6 +203,13 @@ class LadeplanController:
         """Startes ladningen udefra (fx swipe i Monta-appen), respekteres det som 'Lad nu'."""
         new = event.data.get("new_state")
         old = event.data.get("old_state")
+        if (
+            new is not None and old is not None
+            and old.state == STATE_ON and new.state != STATE_ON
+            and self._cancel_pending_start("Monta stoppede, fordi der ikke blev tilsluttet en bil.")
+        ):
+            self.hass.async_create_task(self.async_refresh(save=True))
+            return
         self._check_command()
         if new is None or old is None or new.state != STATE_ON or old.state == STATE_ON:
             return
@@ -232,6 +239,7 @@ class LadeplanController:
                 self.hass.async_create_task(self._notify_plugged())
         elif was_plugged and not plugged_now:
             self.state["needs_soc"] = False
+            self._cancel_pending_start("Kablet blev taget ud.")
             if self.state["mode"] == MODE_NOW:
                 self.state["mode"] = MODE_SMART
             self.state["manual_start"] = None
@@ -520,6 +528,18 @@ class LadeplanController:
         self._set_command("sent")
         self._check_command()
 
+    def _cancel_pending_start(self, reason: str) -> bool:
+        """Afslut en ventende start, fx når kablet tages ud eller Monta giver op."""
+        cmd = self.command
+        if not cmd or cmd["action"] != "start" or cmd["phase"] not in ("sending", "sent"):
+            return False
+        if self.state["mode"] == MODE_NOW:
+            self.state["mode"] = MODE_SMART
+            self.state["manual_start"] = None
+            reason += " Tilbage til Smart."
+        self._set_command("cancelled", reason)
+        return True
+
     def _check_command(self) -> None:
         """Bekræft eller giv op på en afsendt kommando."""
         cmd = self.command
@@ -541,15 +561,8 @@ class LadeplanController:
         sent = _parse_dt(cmd["at"])
         if not sent or (dt_util.now() - sent).total_seconds() <= CONFIRM_TIMEOUT_S:
             return
-        if on and self.state["mode"] == MODE_NOW:
-            # Ingen bil nåede at blive sat i – tilbage til planen, så næste bil
-            # ikke starter med det samme.
-            self.state["mode"] = MODE_SMART
-            self.state["manual_start"] = None
-            self._set_command(
-                "timeout",
-                "Ingen bil tilsluttet inden for 5 minutter – tilbage til Smart.",
-            )
+        if on and self._cancel_pending_start("Ingen bil blev tilsluttet inden for 5 minutter."):
+            # Tilbage til planen, så næste bil ikke starter med det samme.
             self.hass.async_create_task(self.async_refresh(save=True))
             return
         self._set_command(

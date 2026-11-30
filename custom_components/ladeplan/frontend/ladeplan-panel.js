@@ -217,6 +217,13 @@ class LadeplanPanel extends HTMLElement {
     const age = (Date.now() - new Date(c.updated).getTime()) / 1000;
     if (c.phase === "confirmed" && age > 120) return "";
     if ((c.phase === "failed" || c.phase === "timeout") && age > 1800) return "";
+    if (c.phase === "cancelled") {
+      if (age > 90) return "";
+      return `<div class="card cmd cancelled">
+        <div class="row between"><div class="h">Ladningen blev ikke startet</div><div class="muted small">${fmtTime(c.updated)}</div></div>
+        <div class="step"><ha-icon icon="mdi:information-outline"></ha-icon><span>${esc(c.error || "")}</span></div>
+      </div>`;
+    }
     if (!c.by_user && c.phase === "confirmed") return "";
     const start = c.action === "start";
     const labels = start
