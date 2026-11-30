@@ -48,7 +48,11 @@ class LadeplanPanel extends HTMLElement {
   async _connect() {
     try {
       this._unsub = await this._hass.connection.subscribeMessage(
-        (msg) => { this._data = msg; this._render(); },
+        (msg) => {
+          // Ny bil ved laderen: vis den
+          if (this._data && msg.active_car !== this._data.active_car) { this._view = null; this._draftSoc = null; }
+          this._data = msg; this._render();
+        },
         { type: "ladeplan/subscribe" }
       );
     } catch (e) {
@@ -65,6 +69,9 @@ class LadeplanPanel extends HTMLElement {
   }
 
   async _send(payload) {
+    if (this._data && ("soc" in payload || "rules" in payload || "once" in payload) && !payload.car) {
+      payload = { ...payload, car: this._viewCar(this._data).id };
+    }
     try {
       this._data = await this._hass.callWS({ type: "ladeplan/update", ...payload });
     } catch (e) {
@@ -81,7 +88,7 @@ class LadeplanPanel extends HTMLElement {
   // Undgå at tegne om, mens brugeren trækker i en skyder eller skriver i et felt
   _interacting() {
     const a = this.shadowRoot.activeElement;
-    return this._busy || (a && (a.tagName === "INPUT" || a.tagName === "SELECT"));
+    return this._busy || (a && (a.tagName === "INPUT" || a.tagName === "SELECT") && !this._carEdit);
   }
 
   _render(force = false) {
@@ -92,15 +99,15 @@ class LadeplanPanel extends HTMLElement {
     if (!d) { root.innerHTML = `${STYLE}${this._toolbar()}<div class="wrap"><div class="card muted">Henter ladeplan…</div></div>`; this._wireMenu(); return; }
 
     root.innerHTML = `${STYLE}${this._toolbar()}<div class="wrap">
+      ${this._chooseCard(d)}
+      ${this._carChips(d)}
       ${this._hero(d)}
-      ${this._modes(d)}
-      ${this._commandCard(d)}
-      ${this._planCard(d)}
+      ${this._atCharger(d) ? `${this._modes(d)}${this._commandCard(d)}${this._planCard(d)}` : this._notAtCharger(d)}
       ${this._onceCard(d)}
       ${this._rulesCard(d)}
-      <div class="foot">Batteri ${d.capacity} kWh · ${d.power} kW ·
-        <a href="/config/integrations/integration/ladeplan">Indstillinger</a></div>
-    </div>${this._confirmSheet(d)}`;
+      ${this._viewCard(d)}
+      <div class="foot"><a href="/config/integrations/integration/ladeplan">Indstillinger for ladere og priser</a></div>
+    </div>${this._confirmSheet(d)}${this._carSheet(d)}`;
     this._wireMenu();
     this._wire();
     clearTimeout(this._hideTimer);
@@ -119,29 +126,119 @@ class LadeplanPanel extends HTMLElement {
     holder.appendChild(this._menu);
   }
 
+  // Bilen der vises: valgt i chip-rækken, ellers bilen ved laderen
+  _viewCar(d) {
+    return d.cars.find((c) => c.id === this._view) || d.cars.find((c) => c.id === d.active_car) || d.cars[0];
+  }
+  _atCharger(d) { return this._viewCar(d).id === d.active_car; }
+
+  _chooseCard(d) {
+    if (!d.plugged || d.car_confirmed || d.cars.length < 2) return "";
+    const def = d.cars.find((c) => c.id === d.active_car);
+    const mins = d.choose_until ? Math.max(0, Math.ceil((new Date(d.choose_until) - Date.now()) / 60000)) : null;
+    return `<div class="card choose">
+      <div class="h"><ha-icon icon="mdi:power-plug"></ha-icon> En bil er sat i</div>
+      <div class="muted">Hvilken bil lader?</div>
+      <div class="choose-btns">${d.cars.map((c) =>
+        `<button data-choose="${c.id}" class="${c.id === d.active_car ? "primary" : ""}">${esc(c.name)}</button>`).join("")}</div>
+      ${mins != null ? `<div class="muted small">${esc(def ? def.name : "")} vælges automatisk om ${mins} min</div>` : ""}
+    </div>`;
+  }
+
+  _carChips(d) {
+    const vc = this._viewCar(d);
+    return `<div class="chips">${d.cars.map((c) => `
+      <button class="chip ${c.id === vc.id ? "sel" : ""}" data-view="${c.id}">
+        ${c.id === d.active_car && d.plugged ? `<span class="dot" title="Ved laderen"></span>` : ""}${esc(c.name)}</button>`).join("")}
+      <button class="chip add" id="add-car" aria-label="Tilføj bil"><ha-icon icon="mdi:plus"></ha-icon></button>
+    </div>`;
+  }
+
+  _notAtCharger(d) {
+    const vc = this._viewCar(d);
+    const ac = d.cars.find((c) => c.id === d.active_car);
+    return `<div class="card">
+      <div class="h">${esc(vc.name)} er ikke ved laderen</div>
+      <div class="muted">Planen følger ${d.plugged ? "bilen ved laderen" : "den sidst tilsluttede bil"}: ${esc(ac ? ac.name : "")}. Her kan du rette ${esc(vc.name)}s batteri og ugeplan.</div>
+      ${d.plugged ? `<button id="make-active" data-car="${vc.id}">Det er ${esc(vc.name)}, der står ved laderen</button>` : ""}
+    </div>`;
+  }
+
+  _viewCard(d) {
+    const v = d.view;
+    if (!v) return "";
+    const l = v.live;
+    const fmt = (x) => x.toLocaleString("da-DK", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+    const charging = l && l.charging;
+    const phases = l && l.active_phases ? ` · ${l.active_phases} ${l.active_phases === 1 ? "fase" : "faser"}` : "";
+    return `<div class="card">
+      <div class="row between"><div class="h">${esc(v.name)}</div><div class="chip">Kun visning</div></div>
+      <div class="row between">
+        <div class="lv ${charging ? "" : "off"}"><ha-icon icon="${charging ? "mdi:flash" : "mdi:flash-off"}"></ha-icon>${l ? fmt(l.kw) : "–"} <span class="unit">kW</span></div>
+        <div class="muted small">${charging ? `lader nu${phases}` : "lader ikke"}</div>
+      </div>
+      ${charging && l.phases.length ? l.phases.map((p) => {
+        const kw = p.kw || 0; const max = Math.max(3.7, ...l.phases.map((q) => q.kw || 0));
+        return `<div class="ph ${kw * 1000 >= 300 ? "on" : ""}"><span>${p.name}</span><div class="pbar"><div style="width:${Math.min(100, kw / max * 100)}%"></div></div><span class="pkw">${fmt(kw)} kW</span></div>`;
+      }).join("") : ""}
+      ${v.today_kwh != null ? `<div class="muted small">I dag: ${fmt(v.today_kwh)} kWh</div>` : ""}
+    </div>`;
+  }
+
+  _carSheet(d) {
+    const s = this._carEdit;
+    if (!s) return "";
+    const c = s.id ? d.cars.find((x) => x.id === s.id) : null;
+    if (s.id && !c) return "";
+    const sensors = Object.keys(this._hass.states).filter((e) => e.startsWith("sensor.") || e.startsWith("number."))
+      .filter((e) => (this._hass.states[e].attributes.unit_of_measurement || "") === "%");
+    const isDefault = c && c.id === d.default_car;
+    return `<div class="scrim" id="car-scrim"></div>
+      <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="car-title">
+        <div class="sheet-title" id="car-title">${c ? `Indstillinger for ${esc(c.name)}` : "Tilføj bil"}</div>
+        <label>Navn<input id="cs-name" type="text" maxlength="30" value="${esc(c ? c.name : "")}" placeholder="Fx ID.7"></label>
+        <label>Batteri (kWh)<input id="cs-cap" type="number" min="5" max="200" step="0.5" value="${c ? c.capacity : 58}"></label>
+        <label>Ladeeffekt (kW)<input id="cs-pow" type="number" min="1" max="22" step="0.1" value="${c ? c.power : 11}"></label>
+        ${c ? `<label>Batteri-sensor<input id="cs-soc" list="pct" type="text" value="${esc(c.soc_sensor || "")}" placeholder="valgfri"></label>
+        <label>Ladegrænse-sensor<input id="cs-lim" list="pct" type="text" value="${esc(c.limit_sensor || "")}" placeholder="valgfri"></label>
+        <datalist id="pct">${sensors.map((e) => `<option value="${e}">`).join("")}</datalist>
+        <label>Standardbil<ha-switch id="cs-default" ${isDefault ? "checked disabled" : ""}></ha-switch></label>
+        <div class="muted small">Standardbilen vælges, når ingen svarer på, hvilken bil der er sat i.</div>` : ""}
+        <div class="sheet-actions">
+          <button id="cs-cancel">Annuller</button>
+          <button id="cs-save" class="primary">${c ? "Gem" : "Tilføj"}</button>
+        </div>
+        ${c && d.cars.length > 1 ? `<button id="cs-delete" class="link danger-text">${s.confirmDelete ? `Tryk igen for at slette ${esc(c.name)}` : "Slet bil"}</button>` : ""}
+      </div>`;
+  }
+
   _hero(d) {
-    const soc = this._draftSoc ?? Math.round(d.soc);
-    const target = d.plan ? d.plan.target : 80;
-    const tone = d.status === "lader" || d.status === "lad_nu" ? "on" : d.plugged ? "idle" : "off";
-    const ask = d.plugged && d.needs_soc;
-    const when = d.soc_set_at ? `${fmtDay(d.soc_set_at)} ${fmtTime(d.soc_set_at)}` : null;
+    const c = this._viewCar(d);
+    const here = this._atCharger(d);
+    const soc = this._draftSoc ?? Math.round(c.soc);
+    const target = here && d.plan ? d.plan.target : 80;
+    const tone = here && (d.status === "lader" || d.status === "lad_nu") ? "on" : here && d.plugged ? "idle" : "off";
+    const ask = here && d.plugged && d.needs_soc && d.car_confirmed;
+    const when = c.soc_set_at ? `${fmtDay(c.soc_set_at)} ${fmtTime(c.soc_set_at)}` : null;
     const setAt = !when ? "ikke angivet endnu"
-      : d.soc_source === "bil" ? `fra bilen ${when}` : `angivet ${when}`;
-    const limit = d.car_limit != null ? Math.round(d.car_limit) : null;
+      : c.soc_source === "bil" ? `fra bilen ${when}` : `angivet ${when}`;
+    const limit = c.car_limit != null ? Math.round(c.car_limit) : null;
+    const statusText = here ? d.status_label : "Ikke ved laderen";
     return `<div class="card hero ${ask ? "ask" : ""}">
       <div class="row between">
         <div>
           <div class="big">${soc}<span class="unit">%</span></div>
-          <div class="status ${tone}"><ha-icon icon="${d.plugged ? "mdi:power-plug" : "mdi:power-plug-off"}"></ha-icon>${esc(d.status_label)}</div>
+          <div class="status ${tone}"><ha-icon icon="${here && d.plugged ? "mdi:power-plug" : "mdi:power-plug-off"}"></ha-icon>${esc(statusText)}</div>
         </div>
-        <ha-icon class="car" icon="mdi:car-electric"></ha-icon>
+        <button class="icon-btn" id="car-settings" aria-label="Indstillinger for ${esc(c.name)}"><ha-icon icon="mdi:cog-outline"></ha-icon></button>
       </div>
+      <div class="muted small">${esc(c.name)} · ${c.capacity} kWh · ${c.power} kW</div>
       <div class="battery"><div class="fill ${tone}" style="width:${soc}%"></div><div class="target" style="left:${target}%" title="Mål ${target} %"></div></div>
-      ${this._live(d)}
-      ${ask ? `<div class="ask-text">Bilen er sat i. Hvor meget strøm er der på?</div>` : ""}
+      ${here ? this._live(d) : ""}
+      ${ask ? `<div class="ask-text">${esc(c.name)} er sat i. Hvor meget strøm er der på?</div>` : ""}
       <div class="row gap">
         <input id="soc" type="range" min="0" max="100" step="1" value="${soc}" aria-label="Batteri nu">
-        <button id="soc-save" class="${ask ? "primary" : ""}">${ask ? "Gem" : d.soc_source === "bil" ? "Overstyr" : "Ret"}</button>
+        <button id="soc-save" class="${ask ? "primary" : ""}">${ask ? "Gem" : c.soc_source === "bil" ? "Overstyr" : "Ret"}</button>
       </div>
       <div class="muted small">Anslået ud fra ladningen · ${setAt}${limit != null ? ` · bilens ladegrænse ${limit} %` : ""}</div>
       ${limit != null && target > limit ? `<div class="note">Målet (${target} %) er højere end bilens ladegrænse (${limit} %). Bilen stopper ved ${limit} %.</div>` : ""}
@@ -327,7 +424,7 @@ class LadeplanPanel extends HTMLElement {
   }
 
   _onceCard(d) {
-    const o = d.once;
+    const o = this._viewCar(d).once;
     return `<div class="card">
       <div class="row between">
         <div><div class="h">Kun næste ladning</div><div class="muted small">Overstyrer reglen én gang og slår sig selv fra bagefter.</div></div>
@@ -341,9 +438,9 @@ class LadeplanPanel extends HTMLElement {
   }
 
   _rulesCard(d) {
-    const next = d.plan && d.plan.source !== "engang" ? d.plan.source : null;
+    const next = this._atCharger(d) && d.plan && d.plan.source !== "engang" ? d.plan.source : null;
     const rows = DAYS.map(([key, name]) => {
-      const r = d.rules[key];
+      const r = this._viewCar(d).rules[key];
       const on = r.active !== false;
       const opts = [...new Set([...TARGETS, r.target])].sort((a, b) => a - b)
         .map((t) => `<option value="${t}" ${t === r.target ? "selected" : ""}>${t} %</option>`).join("");
@@ -356,7 +453,7 @@ class LadeplanPanel extends HTMLElement {
       </div>`;
     }).join("");
     return `<div class="card">
-      <div class="row between"><div class="h">Ugeplan</div><div class="muted small">Klar kl. · mål</div></div>
+      <div class="row between"><div class="h">Ugeplan${d.cars.length > 1 ? ` for ${esc(this._viewCar(d).name)}` : ""}</div><div class="muted small">Klar kl. · mål</div></div>
       ${rows}
       <button id="copy-mon" class="link">Kopiér mandag til tirsdag–fredag</button>
     </div>`;
@@ -414,12 +511,53 @@ class LadeplanPanel extends HTMLElement {
     });
     $("#cmd-retry")?.addEventListener("click", () => this._send({ retry: true }));
 
+    // Biler
+    $$("[data-choose]").forEach((b) => b.addEventListener("click", () => {
+      this._view = b.dataset.choose;
+      this._draftSoc = null;
+      this._send({ select_car: b.dataset.choose });
+    }));
+    $$("[data-view]").forEach((b) => b.addEventListener("click", () => {
+      this._view = b.dataset.view;
+      this._draftSoc = null;
+      this._render(true);
+    }));
+    $("#make-active")?.addEventListener("click", (e) => this._send({ select_car: e.currentTarget.dataset.car }));
+    $("#add-car")?.addEventListener("click", () => { this._carEdit = { id: null }; this._render(true); });
+    $("#car-settings")?.addEventListener("click", () => {
+      this._carEdit = { id: this._viewCar(this._data).id }; this._render(true);
+    });
+    const closeCar = () => { this._carEdit = null; this._render(true); };
+    $("#cs-cancel")?.addEventListener("click", closeCar);
+    $("#car-scrim")?.addEventListener("click", closeCar);
+    $("#cs-save")?.addEventListener("click", () => {
+      const val = (id) => this.shadowRoot.getElementById(id)?.value ?? "";
+      const base = { name: val("cs-name").trim(), capacity: Number(val("cs-cap")), power: Number(val("cs-pow")) };
+      const id = this._carEdit.id;
+      const makeDefault = this.shadowRoot.getElementById("cs-default")?.checked;
+      this._carEdit = null;
+      if (!id) {
+        this._send({ add_car: base });
+      } else {
+        const payload = { car_settings: { id, ...base, soc_sensor: val("cs-soc").trim(), limit_sensor: val("cs-lim").trim() } };
+        if (makeDefault) payload.default_car = id;
+        this._send(payload);
+      }
+    });
+    $("#cs-delete")?.addEventListener("click", () => {
+      if (!this._carEdit.confirmDelete) { this._carEdit.confirmDelete = true; this._render(true); return; }
+      const id = this._carEdit.id;
+      this._carEdit = null;
+      this._view = null;
+      this._send({ delete_car: id });
+    });
+
     $$("ha-switch[data-day]").forEach((el) => el.addEventListener("change", () =>
       this._send({ rules: { [el.dataset.day]: { active: el.checked } } })));
     $$("select[data-rule]").forEach((el) => el.addEventListener("change", () =>
       this._send({ rules: { [el.dataset.rule]: { target: Number(el.value) } } })));
     $("#copy-mon")?.addEventListener("click", () => {
-      const m = this._data.rules.man;
+      const m = this._viewCar(this._data).rules.man;
       const copy = { time: m.time, target: m.target, active: m.active !== false };
       this._send({ rules: { tir: copy, ons: copy, tor: copy, fre: copy } });
     });
@@ -484,6 +622,22 @@ const STYLE = `<style>
 .sheet-actions { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:8px; }
 .sheet-actions button { padding:12px; }
 button.primary.danger { background:var(--error-color, #db4437); border-color:var(--error-color, #db4437); }
+.chips { display:flex; gap:8px; flex-wrap:wrap; }
+.chip { font-size:12px; padding:3px 10px; border-radius:99px; background:rgba(var(--rgb-primary-color, 3,169,244), .12); color:var(--primary-color); }
+button.chip { font-size:14px; padding:8px 14px; background:var(--ha-card-background, var(--card-background-color)); color:var(--primary-text-color);
+  border:1px solid var(--divider-color); display:flex; align-items:center; gap:6px; }
+button.chip.sel { border:2px solid var(--primary-color); color:var(--primary-color); background:rgba(var(--rgb-primary-color, 3,169,244), .08); }
+button.chip.add { padding:8px 10px; } button.chip.add ha-icon { --mdc-icon-size:18px; }
+.dot { width:8px; height:8px; border-radius:50%; background:var(--lp-on); display:inline-block; }
+.choose { border:2px solid var(--primary-color); }
+.choose .h { display:flex; align-items:center; gap:6px; }
+.choose-btns { display:grid; grid-template-columns:repeat(auto-fit, minmax(90px, 1fr)); gap:8px; }
+.choose-btns button { padding:12px 6px; }
+.icon-btn { border:none; padding:6px; color:var(--secondary-text-color); }
+.lv.off { color:var(--secondary-text-color); }
+.sheet label { font-size:14px; } .sheet input[type=text], .sheet input[type=number] { font:inherit; color:inherit; width:55%;
+  background:var(--secondary-background-color, transparent); border:1px solid var(--divider-color); border-radius:8px; padding:8px; box-sizing:border-box; }
+.danger-text { color:var(--error-color, #db4437); align-self:center; }
 .ask-text { font-weight:500; margin-top:4px; }
 input[type=range] { flex:1; width:100%; accent-color:var(--primary-color); min-height:32px; }
 input[type=time] { font:inherit; color:inherit; background:var(--secondary-background-color, transparent); border:1px solid var(--divider-color);

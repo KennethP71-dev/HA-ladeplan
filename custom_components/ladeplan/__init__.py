@@ -119,6 +119,12 @@ def ws_subscribe(hass: HomeAssistant, connection: websocket_api.ActiveConnection
         vol.Optional("rules"): dict,
         vol.Optional("once"): dict,
         vol.Optional("retry"): bool,
+        vol.Optional("car"): str,
+        vol.Optional("select_car"): str,
+        vol.Optional("default_car"): str,
+        vol.Optional("delete_car"): str,
+        vol.Optional("car_settings"): dict,
+        vol.Optional("add_car"): dict,
     }
 )
 @websocket_api.async_response

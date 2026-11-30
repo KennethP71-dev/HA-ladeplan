@@ -19,6 +19,9 @@ from .const import (
     CONF_PLUGGED_SENSOR,
     CONF_POWER,
     CONF_PRICE_ENTITIES,
+    CONF_VIEW_ENERGY,
+    CONF_VIEW_NAME,
+    CONF_VIEW_POWER,
     CONF_LIMIT_SENSOR,
     CONF_POWER_SENSORS,
     CONF_SOC_SENSOR,
@@ -86,22 +89,18 @@ def _schema(values: dict[str, Any]) -> vol.Schema:
             vol.Optional(CONF_POWER_SENSORS, **opt(CONF_POWER_SENSORS)): selector.EntitySelector(
                 selector.EntitySelectorConfig(domain="sensor", device_class="power", multiple=True)
             ),
-            vol.Optional(CONF_SOC_SENSOR, **opt(CONF_SOC_SENSOR)): selector.EntitySelector(
-                selector.EntitySelectorConfig(domain=["sensor", "number"])
-            ),
-            vol.Optional(CONF_LIMIT_SENSOR, **opt(CONF_LIMIT_SENSOR)): selector.EntitySelector(
-                selector.EntitySelectorConfig(domain=["sensor", "number"])
-            ),
-            vol.Required(CONF_CAPACITY, default=values.get(CONF_CAPACITY, DEFAULT_CAPACITY)): selector.NumberSelector(
-                selector.NumberSelectorConfig(min=10, max=150, step=0.5, unit_of_measurement="kWh", mode="box")
-            ),
-            vol.Required(CONF_POWER, default=values.get(CONF_POWER, DEFAULT_POWER)): selector.NumberSelector(
-                selector.NumberSelectorConfig(min=1.4, max=22, step=0.1, unit_of_measurement="kW", mode="box")
-            ),
+
             vol.Required(CONF_EFFICIENCY, default=values.get(CONF_EFFICIENCY, DEFAULT_EFFICIENCY)): selector.NumberSelector(
                 selector.NumberSelectorConfig(min=70, max=100, step=1, unit_of_measurement="%", mode="box")
             ),
             vol.Optional(CONF_NOTIFY, **opt(CONF_NOTIFY)): selector.TextSelector(),
+            vol.Optional(CONF_VIEW_NAME, **opt(CONF_VIEW_NAME)): selector.TextSelector(),
+            vol.Optional(CONF_VIEW_POWER, **opt(CONF_VIEW_POWER)): selector.EntitySelector(
+                selector.EntitySelectorConfig(domain="sensor", device_class="power", multiple=True)
+            ),
+            vol.Optional(CONF_VIEW_ENERGY, **opt(CONF_VIEW_ENERGY)): selector.EntitySelector(
+                selector.EntitySelectorConfig(domain="sensor", device_class="energy")
+            ),
         }
     )
 

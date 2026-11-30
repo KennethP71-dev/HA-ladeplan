@@ -10,13 +10,12 @@
           "charger_switch": "Charger start/stop",
           "plugged_sensor": "Cable connected",
           "energy_sensor": "Energy meter (optional)",
-          "capacity": "Battery size",
-          "power": "Charging power",
           "efficiency": "Charging efficiency",
           "notify_service": "Notify when plugged in (optional)",
-          "soc_sensor": "Car battery sensor (optional)",
-          "limit_sensor": "Car charge limit (optional)",
-          "power_sensors": "Power per phase (optional)"
+          "power_sensors": "Power per phase (optional)",
+          "view_name": "Extra charger – name (optional)",
+          "view_power_sensors": "Extra charger – power per phase",
+          "view_energy_sensor": "Extra charger – energy meter"
         },
         "data_description": {
           "price_entities": "Sensors with today's and tomorrow's prices (prices attribute).",
@@ -24,13 +23,12 @@
           "charger_switch": "E.g. the Monta charger's Start/Stop switch.",
           "plugged_sensor": "Binary sensor that is on when the car is plugged in.",
           "energy_sensor": "Total kWh for the charger, used to estimate battery level.",
-          "capacity": "Usable capacity in kWh.",
-          "power": "What the charger draws while charging.",
           "efficiency": "Share of energy that ends up in the battery.",
           "notify_service": "E.g. notify.mobile_app_iphone.",
-          "soc_sensor": "State of charge in % from the car. Used instead of the slider when updated.",
-          "limit_sensor": "The car's own charge limit in %. Shown in the panel with a warning if the target is higher.",
-          "power_sensors": "Power sensors for the charger, L1, L2, L3 – or one total. Shows charging speed and number of phases."
+          "power_sensors": "Power sensors for the charger, L1, L2, L3 – or one total. Shows charging speed and number of phases.",
+          "view_name": "A charger only shown in the panel.",
+          "view_power_sensors": "Power sensors L1, L2, L3.",
+          "view_energy_sensor": "Total kWh, used for today's energy."
         }
       }
     },
@@ -48,13 +46,12 @@
           "charger_switch": "Charger start/stop",
           "plugged_sensor": "Cable connected",
           "energy_sensor": "Energy meter (optional)",
-          "capacity": "Battery size",
-          "power": "Charging power",
           "efficiency": "Charging efficiency",
           "notify_service": "Notify when plugged in (optional)",
-          "soc_sensor": "Car battery sensor (optional)",
-          "limit_sensor": "Car charge limit (optional)",
-          "power_sensors": "Power per phase (optional)"
+          "power_sensors": "Power per phase (optional)",
+          "view_name": "Extra charger – name (optional)",
+          "view_power_sensors": "Extra charger – power per phase",
+          "view_energy_sensor": "Extra charger – energy meter"
         },
         "data_description": {
           "price_entities": "Sensors with today's and tomorrow's prices (prices attribute).",
@@ -62,13 +59,12 @@
           "charger_switch": "E.g. the Monta charger's Start/Stop switch.",
           "plugged_sensor": "Binary sensor that is on when the car is plugged in.",
           "energy_sensor": "Total kWh for the charger, used to estimate battery level.",
-          "capacity": "Usable capacity in kWh.",
-          "power": "What the charger draws while charging.",
           "efficiency": "Share of energy that ends up in the battery.",
           "notify_service": "E.g. notify.mobile_app_iphone.",
-          "soc_sensor": "State of charge in % from the car. Used instead of the slider when updated.",
-          "limit_sensor": "The car's own charge limit in %. Shown in the panel with a warning if the target is higher.",
-          "power_sensors": "Power sensors for the charger, L1, L2, L3 – or one total. Shows charging speed and number of phases."
+          "power_sensors": "Power sensors for the charger, L1, L2, L3 – or one total. Shows charging speed and number of phases.",
+          "view_name": "A charger only shown in the panel.",
+          "view_power_sensors": "Power sensors L1, L2, L3.",
+          "view_energy_sensor": "Total kWh, used for today's energy."
         }
       }
     }

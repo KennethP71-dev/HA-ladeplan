@@ -4,6 +4,7 @@ from __future__ import annotations
 from copy import deepcopy
 from datetime import datetime, timedelta
 import logging
+import secrets
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
@@ -32,6 +33,11 @@ from .const import (
     CONF_PRICE_ENTITIES,
     CONF_LIMIT_SENSOR,
     CONF_POWER_SENSORS,
+    CONF_VIEW_ENERGY,
+    CONF_VIEW_NAME,
+    CONF_VIEW_POWER,
+    CHOOSE_CAR_MINUTES,
+    NOTIFY_ACTION_PREFIX,
     LIVE_THROTTLE_S,
     PHASE_ACTIVE_W,
     CONF_SOC_SENSOR,
@@ -62,19 +68,41 @@ from .planner import Plan, Slot, build_plan, next_deadline
 
 _LOGGER = logging.getLogger(__name__)
 
+DEFAULT_RULES: dict[str, Any] = {
+    day: {"active": True, "time": "07:00" if i < 5 else "10:00", "target": 80}
+    for i, day in enumerate(DAYS)
+}
+DEFAULT_ONCE: dict[str, Any] = {"active": False, "time": "06:00", "target": 100, "at": None}
+
+
+def new_car(name: str, capacity: float = DEFAULT_CAPACITY, power: float = DEFAULT_POWER) -> dict[str, Any]:
+    """En bilprofil: batteri, ladeeffekt, batteriniveau og egen ugeplan."""
+    return {
+        "name": name,
+        "capacity": float(capacity),
+        "power": float(power),
+        "soc": 50.0,  # aktuelt estimat i %
+        "soc_base": 50.0,  # sidst indtastet / startpunkt for estimat
+        "meter_base": None,  # energimåler (kWh) da soc_base blev sat
+        "soc_set_at": None,
+        "soc_source": "manuel",  # "manuel" (skyder) eller "bil" (sensor)
+        "soc_sensor": None,
+        "limit_sensor": None,
+        "rules": deepcopy(DEFAULT_RULES),
+        "once": deepcopy(DEFAULT_ONCE),
+    }
+
+
 DEFAULT_STATE: dict[str, Any] = {
     "mode": MODE_SMART,
-    "soc": 50.0,  # aktuelt estimat i %
-    "soc_base": 50.0,  # sidst indtastet / startpunkt for estimat
-    "meter_base": None,  # energimåler (kWh) da soc_base blev sat
-    "soc_set_at": None,
-    "soc_source": "manuel",  # "manuel" (skyder) eller "bil" (sensor)
+    "manual_start": None,
+    "cars": {},
+    "default_car": None,
+    "active_car": None,  # bilen ved laderen (eller sidst sat i)
+    "car_confirmed": False,  # er det bekræftet, hvilken bil der er sat i
+    "choose_until": None,  # standardbilen vælges automatisk herefter
     "needs_soc": False,  # bilen er sat i, men batteri % er ikke angivet endnu
-    "rules": {
-        day: {"active": True, "time": "07:00" if i < 5 else "10:00", "target": 80}
-        for i, day in enumerate(DAYS)
-    },
-    "once": {"active": False, "time": "06:00", "target": 100, "at": None},
+    "view_day": None,  # {"date", "start"} til dagens kWh på visningsladeren
 }
 
 
@@ -97,7 +125,7 @@ def _num(state: State | None) -> float | None:
 
 
 class LadeplanController:
-    """Én bil, én lader."""
+    """Én styret lader, flere biler – og evt. en lader, der kun vises."""
 
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
         self.hass = hass
@@ -113,6 +141,7 @@ class LadeplanController:
         # Seneste kommando til laderen og hvor langt den er nået (vises i panelet)
         self.command: dict[str, Any] | None = None
         self._fail_until: datetime | None = None
+        self._car_unsub = None
 
     # ---------- konfiguration ----------
     @property
@@ -120,12 +149,29 @@ class LadeplanController:
         return {**self.entry.data, **self.entry.options}
 
     @property
+    def car_id(self) -> str:
+        cars = self.state["cars"]
+        cid = self.state.get("active_car")
+        if cid in cars:
+            return cid
+        cid = self.state.get("default_car")
+        return cid if cid in cars else next(iter(cars))
+
+    @property
+    def car(self) -> dict[str, Any]:
+        """Bilen ved laderen – den der planlægges for."""
+        return self.state["cars"][self.car_id]
+
+    def _car(self, cid: str | None) -> dict[str, Any]:
+        return self.state["cars"].get(cid or "", self.car)
+
+    @property
     def capacity(self) -> float:
-        return float(self.cfg.get(CONF_CAPACITY, DEFAULT_CAPACITY))
+        return float(self.car["capacity"])
 
     @property
     def power(self) -> float:
-        return float(self.cfg.get(CONF_POWER, DEFAULT_POWER))
+        return float(self.car["power"])
 
     @property
     def efficiency(self) -> float:
@@ -134,12 +180,7 @@ class LadeplanController:
     # ---------- livscyklus ----------
     async def async_start(self) -> None:
         stored = await self.store.async_load()
-        if stored:
-            merged = deepcopy(DEFAULT_STATE)
-            merged.update(stored)
-            merged["rules"] = _migrate_rules(stored.get("rules", {}))
-            merged["once"] = {**DEFAULT_STATE["once"], **stored.get("once", {})}
-            self.state = merged
+        self.state = _migrate_state(stored or {}, self.cfg)
 
         cfg = self.cfg
         watch = list(cfg.get(CONF_PRICE_ENTITIES, []))
@@ -167,19 +208,17 @@ class LadeplanController:
                     self.hass, [cfg[CONF_ENERGY_SENSOR]], self._on_energy
                 )
             )
-        if cfg.get(CONF_POWER_SENSORS):
+        power_watch = list(cfg.get(CONF_POWER_SENSORS) or []) + list(cfg.get(CONF_VIEW_POWER) or [])
+        if power_watch:
             self._unsubs.append(
-                async_track_state_change_event(
-                    self.hass, list(cfg[CONF_POWER_SENSORS]), self._on_power
-                )
+                async_track_state_change_event(self.hass, power_watch, self._on_power)
             )
-        if cfg.get(CONF_SOC_SENSOR):
-            self._unsubs.append(
-                async_track_state_change_event(
-                    self.hass, [cfg[CONF_SOC_SENSOR]], self._on_car_soc
-                )
-            )
-            self._apply_car_soc(self.hass.states.get(cfg[CONF_SOC_SENSOR]))
+        self._watch_car_sensors()
+        for cid in self.state["cars"]:
+            self._apply_car_soc(cid)
+        self._unsubs.append(
+            self.hass.bus.async_listen("mobile_app_notification_action", self._on_notify_action)
+        )
         self._unsubs.append(
             async_track_time_interval(self.hass, self._on_tick, timedelta(minutes=1))
         )
@@ -190,7 +229,21 @@ class LadeplanController:
         for unsub in self._unsubs:
             unsub()
         self._unsubs.clear()
+        if self._car_unsub:
+            self._car_unsub()
+            self._car_unsub = None
         await self.store.async_save(self.state)
+
+    def _watch_car_sensors(self) -> None:
+        """Lyt på bilernes batteri-sensorer (kan ændres fra panelet)."""
+        if self._car_unsub:
+            self._car_unsub()
+            self._car_unsub = None
+        entities = {c["soc_sensor"] for c in self.state["cars"].values() if c.get("soc_sensor")}
+        if entities:
+            self._car_unsub = async_track_state_change_event(
+                self.hass, list(entities), self._on_car_soc
+            )
 
     # ---------- hændelser ----------
     @callback
@@ -232,13 +285,20 @@ class LadeplanController:
         plugged_now = new is not None and new.state == STATE_ON
         was_plugged = old is not None and old.state == STATE_ON
         if plugged_now and not was_plugged:
-            soc_state = self.hass.states.get(self.cfg.get(CONF_SOC_SENSOR) or "")
-            self._apply_car_soc(soc_state)
-            self.state["needs_soc"] = not self._car_soc_fresh()
-            if self.state["needs_soc"]:
-                self.hass.async_create_task(self._notify_plugged())
+            # Indtil andet er valgt, antages det at være standardbilen
+            self.state["active_car"] = self.state["default_car"]
+            single = len(self.state["cars"]) == 1
+            self.state["car_confirmed"] = single
+            self.state["choose_until"] = (
+                None if single
+                else (dt_util.now() + timedelta(minutes=CHOOSE_CAR_MINUTES)).isoformat()
+            )
+            self._start_session(self.car_id)
+            self.hass.async_create_task(self._notify_plugged())
         elif was_plugged and not plugged_now:
             self.state["needs_soc"] = False
+            self.state["car_confirmed"] = False
+            self.state["choose_until"] = None
             self._cancel_pending_start("Kablet blev taget ud.")
             if self.state["mode"] == MODE_NOW:
                 self.state["mode"] = MODE_SMART
@@ -260,8 +320,31 @@ class LadeplanController:
         async_dispatcher_send(self.hass, SIGNAL_UPDATE)
 
     def live(self) -> dict[str, Any] | None:
-        """Aktuel effekt i alt og pr. fase ud fra effekt-sensorerne."""
-        entities = self.cfg.get(CONF_POWER_SENSORS) or []
+        """Aktuel effekt på den styrede lader."""
+        return self._power(self.cfg.get(CONF_POWER_SENSORS) or [])
+
+    def view(self) -> dict[str, Any] | None:
+        """Laderen der kun vises: effekt nu og kWh i dag."""
+        cfg = self.cfg
+        if not cfg.get(CONF_VIEW_POWER) and not cfg.get(CONF_VIEW_ENERGY):
+            return None
+        today_kwh = None
+        meter = _num(self.hass.states.get(cfg.get(CONF_VIEW_ENERGY) or ""))
+        if meter is not None:
+            day = dt_util.now().date().isoformat()
+            vd = self.state.get("view_day") or {}
+            if vd.get("date") != day or meter < vd.get("start", meter):
+                vd = {"date": day, "start": meter}
+                self.state["view_day"] = vd
+            today_kwh = round(meter - vd["start"], 2)
+        return {
+            "name": cfg.get(CONF_VIEW_NAME) or "Lader 2",
+            "live": self._power(cfg.get(CONF_VIEW_POWER) or []),
+            "today_kwh": today_kwh,
+        }
+
+    def _power(self, entities: list[str]) -> dict[str, Any] | None:
+        """Effekt i alt og pr. fase ud fra effekt-sensorer."""
         if not entities:
             return None
         phases = []
@@ -288,43 +371,82 @@ class LadeplanController:
 
     @callback
     def _on_car_soc(self, event: Event) -> None:
-        if self._apply_car_soc(event.data.get("new_state")):
+        entity = event.data.get("entity_id")
+        changed = False
+        for cid, car in self.state["cars"].items():
+            if car.get("soc_sensor") == entity and self._apply_car_soc(cid):
+                changed = True
+        if changed:
             self.hass.async_create_task(self.async_refresh(save=True))
 
-    def _apply_car_soc(self, state: State | None) -> bool:
+    def _apply_car_soc(self, cid: str) -> bool:
         """Brug bilens batteriniveau, hvis det er nyere end det sidst angivne."""
+        car = self.state["cars"][cid]
+        state = self.hass.states.get(car.get("soc_sensor") or "")
         value = _num(state)
         if value is None or state is None:
             return False
         reported = dt_util.as_local(state.last_updated)
         if (dt_util.now() - reported).total_seconds() > SOC_FRESH_HOURS * 3600:
             return False
-        manual = _parse_dt(self.state.get("soc_set_at"))
-        if self.state.get("soc_source") == "manuel" and manual and manual > reported:
+        manual = _parse_dt(car.get("soc_set_at"))
+        if manual and manual >= reported:
             return False  # skyderen er sat efter bilens seneste melding
-        self.state.update(
+        car.update(
             soc=round(max(0.0, min(100.0, value)), 1),
             soc_base=max(0.0, min(100.0, value)),
-            meter_base=self._meter(),
+            meter_base=self._meter() if cid == self.car_id else None,
             soc_set_at=reported.isoformat(),
             soc_source="bil",
-            needs_soc=False,
         )
+        if cid == self.car_id:
+            self.state["needs_soc"] = False
         return True
 
-    def _car_soc_fresh(self) -> bool:
-        entity = self.cfg.get(CONF_SOC_SENSOR)
-        state = self.hass.states.get(entity) if entity else None
+    def _car_soc_fresh(self, cid: str) -> bool:
+        car = self.state["cars"][cid]
+        state = self.hass.states.get(car.get("soc_sensor") or "")
         if _num(state) is None:
             return False
         age = (dt_util.now() - state.last_updated).total_seconds()
         return age <= SOC_FRESH_HOURS * 3600
 
-    def _car_limit(self) -> float | None:
-        entity = self.cfg.get(CONF_LIMIT_SENSOR)
+    def _car_limit(self, cid: str) -> float | None:
+        entity = self.state["cars"][cid].get("limit_sensor")
         return _num(self.hass.states.get(entity)) if entity else None
 
+    def _start_session(self, cid: str) -> None:
+        """En bil er (valgt som) sat i: nulstil energiestimatet og spørg om batteri."""
+        car = self.state["cars"][cid]
+        self._apply_car_soc(cid)
+        car["soc_base"] = car["soc"]
+        car["meter_base"] = self._meter()
+        self.state["needs_soc"] = self.plugged and not self._car_soc_fresh(cid)
+
+    async def async_select_car(self, cid: str) -> None:
+        if cid not in self.state["cars"]:
+            raise ValueError("Ukendt bil")
+        changed = cid != self.state.get("active_car")
+        self.state["active_car"] = cid
+        self.state["car_confirmed"] = True
+        self.state["choose_until"] = None
+        if changed or self.state["needs_soc"]:
+            self._start_session(cid)
+        await self.async_refresh(save=True)
+
+    @callback
+    def _on_notify_action(self, event: Event) -> None:
+        action = str(event.data.get("action", ""))
+        if action.startswith(NOTIFY_ACTION_PREFIX):
+            cid = action[len(NOTIFY_ACTION_PREFIX):]
+            if cid in self.state["cars"]:
+                self.hass.async_create_task(self.async_select_car(cid))
+
     async def _on_tick(self, _now: datetime) -> None:
+        until = _parse_dt(self.state.get("choose_until"))
+        if until and dt_util.now() >= until and not self.state["car_confirmed"]:
+            self.state["car_confirmed"] = True  # ingen svar – standardbilen bruges
+            self.state["choose_until"] = None
         self._update_soc_estimate()
         self._check_command()
         await self.async_refresh()
@@ -368,15 +490,18 @@ class LadeplanController:
         meter = self._meter()
         if meter is None:
             return False
-        base = self.state.get("meter_base")
+        car = self.car
+        base = car.get("meter_base")
         if base is None or meter < base:  # første gang eller måleren er nulstillet
-            self.state["meter_base"] = meter
-            self.state["soc_base"] = self.state["soc"]
+            car["meter_base"] = meter
+            car["soc_base"] = car["soc"]
             return False
+        if not self.plugged:
+            return False  # strøm uden bil ved laderen tælles ikke med
         added = (meter - base) * self.efficiency / 100 / self.capacity * 100
-        new_soc = min(100.0, self.state["soc_base"] + added)
-        if abs(new_soc - self.state["soc"]) >= 0.1:
-            self.state["soc"] = round(new_soc, 1)
+        new_soc = min(100.0, car["soc_base"] + added)
+        if abs(new_soc - car["soc"]) >= 0.1:
+            car["soc"] = round(new_soc, 1)
             return True
         return False
 
@@ -391,11 +516,12 @@ class LadeplanController:
     # ---------- planlægning og styring ----------
     async def async_refresh(self, save: bool = False) -> None:
         now = dt_util.now()
-        once = self.state["once"]
+        car = self.car
+        once = car["once"]
         if once["active"]:
             at = _parse_dt(once.get("at"))
             if at is None:
-                found = next_deadline(now, self.state["rules"], once)
+                found = next_deadline(now, car["rules"], once)
                 if found:
                     once["at"] = found[0].isoformat()
                     save = True
@@ -404,7 +530,7 @@ class LadeplanController:
                 once["active"] = False
                 once["at"] = None
                 save = True
-        found = next_deadline(now, self.state["rules"], once)
+        found = next_deadline(now, car["rules"], once)
         if found is None:
             self.plan = None
             mode = self.state["mode"]
@@ -427,7 +553,7 @@ class LadeplanController:
         self.plan = build_plan(
             now,
             self._slots,
-            self.state["soc"],
+            car["soc"],
             target,
             deadline,
             source,
@@ -577,16 +703,28 @@ class LadeplanController:
         domain, _, name = service.partition(".")
         if not name:
             domain, name = "notify", domain
+        cars = self.state["cars"]
+        car = self.car
+        if len(cars) > 1:
+            title = "En bil er sat i"
+            message = (
+                f"Hvilken bil lader? Ellers bruges {car['name']} "
+                f"om {CHOOSE_CAR_MINUTES} min."
+            )
+        elif self.state["needs_soc"]:
+            title = f"{car['name']} er sat i"
+            message = f"Hvor meget strøm er der på? Sidst kendt: {round(car['soc'])} %."
+        else:
+            return
+        data: dict[str, Any] = {"url": "/ladeplan", "clickAction": "/ladeplan"}
+        if len(cars) > 1:
+            data["actions"] = [
+                {"action": f"{NOTIFY_ACTION_PREFIX}{cid}", "title": c["name"]}
+                for cid, c in list(cars.items())[:6]
+            ]
         try:
             await self.hass.services.async_call(
-                domain,
-                name,
-                {
-                    "title": "Bilen er sat i",
-                    "message": f"Hvor meget strøm er der på? Sidst kendt: {round(self.state['soc'])} %.",
-                    "data": {"url": "/ladeplan", "clickAction": "/ladeplan"},
-                },
-                blocking=False,
+                domain, name, {"title": title, "message": message, "data": data}, blocking=False
             )
         except Exception:  # noqa: BLE001
             _LOGGER.warning("Kunne ikke sende besked via %s", service)
@@ -598,25 +736,71 @@ class LadeplanController:
             mode_changed = data["mode"] != self.state["mode"]
             self.state["mode"] = data["mode"]
             self.state["manual_start"] = None
+        cars = self.state["cars"]
+        target = cars.get(data.get("car") or "", self.car)
         if "soc" in data:
             soc = max(0.0, min(100.0, float(data["soc"])))
-            self.state.update(
+            target.update(
                 soc=soc,
                 soc_base=soc,
-                meter_base=self._meter(),
+                meter_base=self._meter() if target is self.car else None,
                 soc_set_at=dt_util.now().isoformat(),
                 soc_source="manuel",
-                needs_soc=False,
             )
+            if target is self.car:
+                self.state["needs_soc"] = False
         for key in DAYS:
             if key in data.get("rules", {}):
-                self.state["rules"][key].update(_clean_rule(data["rules"][key]))
+                target["rules"][key].update(_clean_rule(data["rules"][key]))
         if "once" in data:
             once = data["once"]
             if "active" in once:
-                self.state["once"]["active"] = bool(once["active"])
-            self.state["once"].update(_clean_rule(once))
-            self.state["once"]["at"] = None  # beregnes forfra ved næste refresh
+                target["once"]["active"] = bool(once["active"])
+            target["once"].update(_clean_rule(once))
+            target["once"]["at"] = None  # beregnes forfra ved næste refresh
+
+        sensors_changed = False
+        if "car_settings" in data:
+            s = data["car_settings"]
+            car = cars.get(s.get("id") or "")
+            if car is None:
+                raise ValueError("Ukendt bil")
+            if s.get("name"):
+                car["name"] = str(s["name"]).strip()[:30]
+            if s.get("capacity"):
+                car["capacity"] = max(5.0, min(200.0, float(s["capacity"])))
+            if s.get("power"):
+                car["power"] = max(1.0, min(22.0, float(s["power"])))
+            for key in ("soc_sensor", "limit_sensor"):
+                if key in s:
+                    car[key] = (str(s[key]).strip() or None) if s[key] else None
+                    sensors_changed = True
+        if "add_car" in data:
+            s = data["add_car"]
+            cid = f"bil_{secrets.token_hex(3)}"
+            cars[cid] = new_car(
+                str(s.get("name") or f"Bil {len(cars) + 1}").strip()[:30],
+                float(s.get("capacity") or DEFAULT_CAPACITY),
+                float(s.get("power") or DEFAULT_POWER),
+            )
+        if "delete_car" in data:
+            cid = data["delete_car"]
+            if cid in cars and len(cars) > 1:
+                del cars[cid]
+                first = next(iter(cars))
+                if self.state["default_car"] == cid:
+                    self.state["default_car"] = first
+                if self.state["active_car"] == cid:
+                    self.state["active_car"] = self.state["default_car"]
+                sensors_changed = True
+        if data.get("default_car") in cars:
+            self.state["default_car"] = data["default_car"]
+        if sensors_changed:
+            self._watch_car_sensors()
+            for cid in cars:
+                self._apply_car_soc(cid)
+        if data.get("select_car"):
+            await self.async_select_car(data["select_car"])
 
         # Brugerens eget valg udføres med det samme – også selv om Monta endnu
         # ikke melder kablet (fx en bil, der venter på godkendelse).
@@ -646,17 +830,38 @@ class LadeplanController:
             "plugged": self.plugged,
             "charger_on": charger is not None and charger.state == STATE_ON,
             "mode": self.state["mode"],
-            "soc": self.state["soc"],
-            "soc_set_at": self.state["soc_set_at"],
-            "soc_source": self.state.get("soc_source", "manuel"),
+            "active_car": self.car_id,
+            "default_car": self.state["default_car"],
+            "car_confirmed": self.state["car_confirmed"],
+            "choose_until": self.state.get("choose_until"),
+            "cars": [
+                {
+                    "id": cid,
+                    "name": c["name"],
+                    "capacity": c["capacity"],
+                    "power": c["power"],
+                    "soc": c["soc"],
+                    "soc_set_at": c["soc_set_at"],
+                    "soc_source": c.get("soc_source", "manuel"),
+                    "soc_sensor": c.get("soc_sensor"),
+                    "limit_sensor": c.get("limit_sensor"),
+                    "car_limit": self._car_limit(cid),
+                    "rules": c["rules"],
+                    "once": c["once"],
+                }
+                for cid, c in self.state["cars"].items()
+            ],
+            "soc": self.car["soc"],
+            "soc_set_at": self.car["soc_set_at"],
+            "soc_source": self.car.get("soc_source", "manuel"),
             "manual_start": self.state.get("manual_start"),
-            "has_soc_sensor": bool(self.cfg.get(CONF_SOC_SENSOR)),
-            "car_limit": self._car_limit(),
+            "car_limit": self._car_limit(self.car_id),
             "live": self.live(),
+            "view": self.view(),
             "command": self.command,
             "needs_soc": self.state["needs_soc"],
-            "rules": self.state["rules"],
-            "once": self.state["once"],
+            "rules": self.car["rules"],
+            "once": self.car["once"],
             "capacity": self.capacity,
             "power": self.power,
             "plan": None
@@ -680,9 +885,44 @@ class LadeplanController:
         }
 
 
+def _migrate_state(stored: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any]:
+    """Indlæs gemt tilstand – og flyt en gammel enkelt-bil-opsætning ind som første bil."""
+    state = deepcopy(DEFAULT_STATE)
+    for key in DEFAULT_STATE:
+        if key in stored:
+            state[key] = stored[key]
+    cars: dict[str, Any] = {}
+    for cid, c in (stored.get("cars") or {}).items():
+        car = new_car(c.get("name") or cid)
+        car.update({k: v for k, v in c.items() if k in car})
+        car["rules"] = _migrate_rules(c.get("rules", {}))
+        car["once"] = {**DEFAULT_ONCE, **c.get("once", {})}
+        cars[cid] = car
+    if not cars:
+        car = new_car(
+            "Bil 1",
+            cfg.get(CONF_CAPACITY, DEFAULT_CAPACITY),
+            cfg.get(CONF_POWER, DEFAULT_POWER),
+        )
+        for key in ("soc", "soc_base", "meter_base", "soc_set_at", "soc_source"):
+            if key in stored:
+                car[key] = stored[key]
+        car["rules"] = _migrate_rules(stored.get("rules", {}))
+        car["once"] = {**DEFAULT_ONCE, **stored.get("once", {})}
+        car["soc_sensor"] = cfg.get(CONF_SOC_SENSOR)
+        car["limit_sensor"] = cfg.get(CONF_LIMIT_SENSOR)
+        cars["bil_1"] = car
+    state["cars"] = cars
+    if state.get("default_car") not in cars:
+        state["default_car"] = next(iter(cars))
+    if state.get("active_car") not in cars:
+        state["active_car"] = state["default_car"]
+    return state
+
+
 def _migrate_rules(stored: dict[str, Any]) -> dict[str, Any]:
     """Byg en regel pr. ugedag – også fra den gamle hverdag/weekend-opdeling."""
-    rules = deepcopy(DEFAULT_STATE["rules"])
+    rules = deepcopy(DEFAULT_RULES)
     for i, day in enumerate(DAYS):
         old = stored.get("weekend" if i >= 5 else "hverdag")
         if old:

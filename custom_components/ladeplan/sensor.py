@@ -66,7 +66,11 @@ class BatterySensor(LadeplanEntity, SensorEntity):
 
     @property
     def native_value(self) -> float:
-        return round(self.ctrl.state["soc"])
+        return round(self.ctrl.car["soc"])
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return {"bil": self.ctrl.car["name"], "kilde": self.ctrl.car.get("soc_source")}
 
 
 class StartSensor(LadeplanEntity, SensorEntity):

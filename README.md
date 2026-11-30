@@ -1,7 +1,9 @@
 # Ladeplan
 
-Enkel smart-ladning af én elbil på én lader i Home Assistant – med eget panel i sidebaren.
+Smart-ladning af husstandens elbiler på én lader i Home Assistant – med eget panel i sidebaren.
 
+- **Flere biler:** hver bil har navn, batteri, ladeeffekt, batteri-sensor og sin egen ugeplan. Når kablet sættes i, spørger Ladeplan (i panelet og som besked på telefonen), hvilken bil det er. Svarer ingen inden 10 minutter, bruges standardbilen.
+- **Ekstra lader til visning:** en lader, der ikke kan styres (fx Clever), kan vises med effekt, faser og dagens kWh.
 - **Tre tilstande:** Smart (følger reglerne), Lad nu, Fra.
 - **Ugeplan:** én regel pr. ugedag med "klar kl." og mål i % – eller ingen ladning den dag.
 - **Kun næste ladning:** overstyrer reglen én gang (fx 100 % kl. 06 før en tur) og slår sig selv fra bagefter.
@@ -38,6 +40,7 @@ Slå laderens egen smart-ladning/planlægning fra i leverandørens app, ellers k
 | Entitet | Indhold |
 |---|---|
 | `select.ladeplan_tilstand` | Smart / Lad nu / Fra |
+| `select.ladeplan_bil_ved_laderen` | Hvilken bil står ved laderen |
 | `sensor.ladeplan_status` | Status med plan i attributterne |
 | `sensor.ladeplan_batteri_anslaet` | Anslået batteriniveau |
 | `sensor.ladeplan_naeste_start` | Start på næste ladeperiode |

@@ -12,7 +12,7 @@ LABEL_TO_MODE = {v: k for k, v in MODE_LABELS.items()}
 
 
 async def async_setup_entry(hass: HomeAssistant, entry, async_add_entities: AddEntitiesCallback) -> None:
-    async_add_entities([ModeSelect(entry.runtime_data)])
+    async_add_entities([ModeSelect(entry.runtime_data), CarSelect(entry.runtime_data)])
 
 
 class ModeSelect(LadeplanEntity, SelectEntity):
@@ -28,3 +28,26 @@ class ModeSelect(LadeplanEntity, SelectEntity):
 
     async def async_select_option(self, option: str) -> None:
         await self.ctrl.async_update({"mode": LABEL_TO_MODE[option]})
+
+
+class CarSelect(LadeplanEntity, SelectEntity):
+    """Hvilken bil står ved laderen."""
+
+    _attr_icon = "mdi:car-multiple"
+
+    def __init__(self, ctrl) -> None:
+        super().__init__(ctrl, "car", "Bil ved laderen")
+
+    @property
+    def options(self) -> list[str]:
+        return [c["name"] for c in self.ctrl.state["cars"].values()]
+
+    @property
+    def current_option(self) -> str:
+        return self.ctrl.car["name"]
+
+    async def async_select_option(self, option: str) -> None:
+        for cid, car in self.ctrl.state["cars"].items():
+            if car["name"] == option:
+                await self.ctrl.async_select_car(cid)
+                return

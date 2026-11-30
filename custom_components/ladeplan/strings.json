@@ -10,13 +10,12 @@
           "charger_switch": "Laderens start/stop",
           "plugged_sensor": "Kabel tilsluttet",
           "energy_sensor": "Energimåler (valgfri)",
-          "capacity": "Batteristørrelse",
-          "power": "Ladeeffekt",
           "efficiency": "Ladeeffektivitet",
           "notify_service": "Besked når bilen sættes i (valgfri)",
-          "soc_sensor": "Bilens batteri-sensor (valgfri)",
-          "limit_sensor": "Bilens ladegrænse (valgfri)",
-          "power_sensors": "Effekt pr. fase (valgfri)"
+          "power_sensors": "Effekt pr. fase (valgfri)",
+          "view_name": "Ekstra lader – navn (valgfri)",
+          "view_power_sensors": "Ekstra lader – effekt pr. fase",
+          "view_energy_sensor": "Ekstra lader – energimåler"
         },
         "data_description": {
           "price_entities": "Sensorer med dagens og morgendagens priser (attributten prices). Strømligning: nuværende pris og 'tomorrow available'.",
@@ -24,13 +23,12 @@
           "charger_switch": "Fx Monta-laderens Start/Stop-kontakt.",
           "plugged_sensor": "Binær sensor, der er tændt, når bilen er sat i.",
           "energy_sensor": "Samlet kWh for laderen. Bruges til at anslå batteriniveauet under ladning.",
-          "capacity": "Brugbar kapacitet i kWh.",
-          "power": "Hvad laderen trækker, når bilen lader.",
           "efficiency": "Andel af strømmen, der ender i batteriet.",
-          "notify_service": "Fx notify.mobile_app_iphone. Tom = ingen besked.",
-          "soc_sensor": "Batteriniveau i % fra bilen, fx via VW EU Data Act. Bruges i stedet for skyderen, når den er opdateret.",
-          "limit_sensor": "Ladegrænsen i bilen i %. Vises i panelet, og der advares, hvis målet er højere.",
-          "power_sensors": "Effekt-sensorer for laderen i rækkefølgen L1, L2, L3 – eller én samlet. Viser ladehastighed og antal faser."
+          "notify_service": "Fx notify.mobile_app_iphone. Bruges til at spørge, hvilken bil der er sat i. Tom = ingen besked.",
+          "power_sensors": "Effekt-sensorer for laderen i rækkefølgen L1, L2, L3 – eller én samlet. Viser ladehastighed og antal faser.",
+          "view_name": "En lader, der kun vises i panelet (fx Clever), da den ikke kan styres.",
+          "view_power_sensors": "Effekt-sensorer i rækkefølgen L1, L2, L3.",
+          "view_energy_sensor": "Samlet kWh, bruges til dagens forbrug."
         }
       }
     },
@@ -48,13 +46,12 @@
           "charger_switch": "Laderens start/stop",
           "plugged_sensor": "Kabel tilsluttet",
           "energy_sensor": "Energimåler (valgfri)",
-          "capacity": "Batteristørrelse",
-          "power": "Ladeeffekt",
           "efficiency": "Ladeeffektivitet",
           "notify_service": "Besked når bilen sættes i (valgfri)",
-          "soc_sensor": "Bilens batteri-sensor (valgfri)",
-          "limit_sensor": "Bilens ladegrænse (valgfri)",
-          "power_sensors": "Effekt pr. fase (valgfri)"
+          "power_sensors": "Effekt pr. fase (valgfri)",
+          "view_name": "Ekstra lader – navn (valgfri)",
+          "view_power_sensors": "Ekstra lader – effekt pr. fase",
+          "view_energy_sensor": "Ekstra lader – energimåler"
         },
         "data_description": {
           "price_entities": "Sensorer med dagens og morgendagens priser (attributten prices). Strømligning: nuværende pris og 'tomorrow available'.",
@@ -62,13 +59,12 @@
           "charger_switch": "Fx Monta-laderens Start/Stop-kontakt.",
           "plugged_sensor": "Binær sensor, der er tændt, når bilen er sat i.",
           "energy_sensor": "Samlet kWh for laderen. Bruges til at anslå batteriniveauet under ladning.",
-          "capacity": "Brugbar kapacitet i kWh.",
-          "power": "Hvad laderen trækker, når bilen lader.",
           "efficiency": "Andel af strømmen, der ender i batteriet.",
-          "notify_service": "Fx notify.mobile_app_iphone. Tom = ingen besked.",
-          "soc_sensor": "Batteriniveau i % fra bilen, fx via VW EU Data Act. Bruges i stedet for skyderen, når den er opdateret.",
-          "limit_sensor": "Ladegrænsen i bilen i %. Vises i panelet, og der advares, hvis målet er højere.",
-          "power_sensors": "Effekt-sensorer for laderen i rækkefølgen L1, L2, L3 – eller én samlet. Viser ladehastighed og antal faser."
+          "notify_service": "Fx notify.mobile_app_iphone. Bruges til at spørge, hvilken bil der er sat i. Tom = ingen besked.",
+          "power_sensors": "Effekt-sensorer for laderen i rækkefølgen L1, L2, L3 – eller én samlet. Viser ladehastighed og antal faser.",
+          "view_name": "En lader, der kun vises i panelet (fx Clever), da den ikke kan styres.",
+          "view_power_sensors": "Effekt-sensorer i rækkefølgen L1, L2, L3.",
+          "view_energy_sensor": "Samlet kWh, bruges til dagens forbrug."
         }
       }
     }

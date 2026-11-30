@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 DOMAIN = "ladeplan"
-VERSION = "0.6.2"
+VERSION = "0.7.0"
 
 PANEL_URL = "ladeplan"
 STATIC_URL = "/ladeplan_static"
@@ -24,6 +24,15 @@ CONF_NOTIFY = "notify_service"
 CONF_SOC_SENSOR = "soc_sensor"
 CONF_LIMIT_SENSOR = "limit_sensor"
 CONF_POWER_SENSORS = "power_sensors"
+
+# Ekstra lader, der kun vises (fx en lader uden åbent API)
+CONF_VIEW_NAME = "view_name"
+CONF_VIEW_POWER = "view_power_sensors"
+CONF_VIEW_ENERGY = "view_energy_sensor"
+
+# Så længe ventes på svar om, hvilken bil der er sat i, før standardbilen vælges
+CHOOSE_CAR_MINUTES = 10
+NOTIFY_ACTION_PREFIX = "LADEPLAN_CAR_"
 
 # En fase regnes som aktiv over denne effekt (W)
 PHASE_ACTIVE_W = 300
