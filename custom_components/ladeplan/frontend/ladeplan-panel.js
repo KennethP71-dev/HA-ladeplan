@@ -88,7 +88,7 @@ class LadeplanPanel extends HTMLElement {
   // Undgå at tegne om, mens brugeren trækker i en skyder eller skriver i et felt
   _interacting() {
     const a = this.shadowRoot.activeElement;
-    return this._busy || (a && (a.tagName === "INPUT" || a.tagName === "SELECT") && !this._carEdit);
+    return this._busy || !!this._carEdit || !!this._confirm || (a && (a.tagName === "INPUT" || a.tagName === "SELECT"));
   }
 
   _render(force = false) {
@@ -193,16 +193,18 @@ class LadeplanPanel extends HTMLElement {
     const sensors = Object.keys(this._hass.states).filter((e) => e.startsWith("sensor.") || e.startsWith("number."))
       .filter((e) => (this._hass.states[e].attributes.unit_of_measurement || "") === "%");
     const isDefault = c && c.id === d.default_car;
+    const dr = s.draft || {};
+    const v = (k, fallback) => esc(dr[k] ?? fallback ?? "");
     return `<div class="scrim" id="car-scrim"></div>
       <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="car-title">
         <div class="sheet-title" id="car-title">${c ? `Indstillinger for ${esc(c.name)}` : "Tilføj bil"}</div>
-        <label>Navn<input id="cs-name" type="text" maxlength="30" value="${esc(c ? c.name : "")}" placeholder="Fx ID.7"></label>
-        <label>Batteri (kWh)<input id="cs-cap" type="number" min="5" max="200" step="0.5" value="${c ? c.capacity : 58}"></label>
-        <label>Ladeeffekt (kW)<input id="cs-pow" type="number" min="1" max="22" step="0.1" value="${c ? c.power : 11}"></label>
-        ${c ? `<label>Batteri-sensor<input id="cs-soc" list="pct" type="text" value="${esc(c.soc_sensor || "")}" placeholder="valgfri"></label>
-        <label>Ladegrænse-sensor<input id="cs-lim" list="pct" type="text" value="${esc(c.limit_sensor || "")}" placeholder="valgfri"></label>
+        <label>Navn<input id="cs-name" data-draft="name" type="text" maxlength="30" value="${v("name", c ? c.name : "")}" placeholder="Fx ID.7"></label>
+        <label>Batteri (kWh)<input id="cs-cap" data-draft="cap" type="number" min="5" max="200" step="0.5" value="${v("cap", c ? c.capacity : 58)}"></label>
+        <label>Ladeeffekt (kW)<input id="cs-pow" data-draft="pow" type="number" min="1" max="22" step="0.1" value="${v("pow", c ? c.power : 11)}"></label>
+        ${c ? `<label>Batteri-sensor<input id="cs-soc" data-draft="soc" list="pct" type="text" value="${v("soc", c.soc_sensor)}" placeholder="valgfri"></label>
+        <label>Ladegrænse-sensor<input id="cs-lim" data-draft="lim" list="pct" type="text" value="${v("lim", c.limit_sensor)}" placeholder="valgfri"></label>
         <datalist id="pct">${sensors.map((e) => `<option value="${e}">`).join("")}</datalist>
-        <label>Standardbil<ha-switch id="cs-default" ${isDefault ? "checked disabled" : ""}></ha-switch></label>
+        <label>Standardbil<ha-switch id="cs-default" ${isDefault ? "checked disabled" : dr.def ? "checked" : ""}></ha-switch></label>
         <div class="muted small">Standardbilen vælges, når ingen svarer på, hvilken bil der er sat i.</div>` : ""}
         <div class="sheet-actions">
           <button id="cs-cancel">Annuller</button>
@@ -527,6 +529,13 @@ class LadeplanPanel extends HTMLElement {
     $("#car-settings")?.addEventListener("click", () => {
       this._carEdit = { id: this._viewCar(this._data).id }; this._render(true);
     });
+    $$("[data-draft]").forEach((el) => el.addEventListener("input", () => {
+      if (!this._carEdit) return;
+      this._carEdit.draft = { ...(this._carEdit.draft || {}), [el.dataset.draft]: el.value };
+    }));
+    $("#cs-default")?.addEventListener("change", (e) => {
+      if (this._carEdit) this._carEdit.draft = { ...(this._carEdit.draft || {}), def: e.target.checked };
+    });
     const closeCar = () => { this._carEdit = null; this._render(true); };
     $("#cs-cancel")?.addEventListener("click", closeCar);
     $("#car-scrim")?.addEventListener("click", closeCar);
@@ -534,7 +543,7 @@ class LadeplanPanel extends HTMLElement {
       const val = (id) => this.shadowRoot.getElementById(id)?.value ?? "";
       const base = { name: val("cs-name").trim(), capacity: Number(val("cs-cap")), power: Number(val("cs-pow")) };
       const id = this._carEdit.id;
-      const makeDefault = this.shadowRoot.getElementById("cs-default")?.checked;
+      const makeDefault = (this._carEdit.draft || {}).def ?? this.shadowRoot.getElementById("cs-default")?.checked;
       this._carEdit = null;
       if (!id) {
         this._send({ add_car: base });
