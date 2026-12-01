@@ -80,6 +80,9 @@ def _register_websocket(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_state)
     websocket_api.async_register_command(hass, ws_subscribe)
     websocket_api.async_register_command(hass, ws_update)
+    websocket_api.async_register_command(hass, ws_history)
+    websocket_api.async_register_command(hass, ws_history_edit)
+    websocket_api.async_register_command(hass, ws_csv)
 
 
 @websocket_api.websocket_command({vol.Required("type"): "ladeplan/state"})
@@ -125,6 +128,7 @@ def ws_subscribe(hass: HomeAssistant, connection: websocket_api.ActiveConnection
         vol.Optional("delete_car"): str,
         vol.Optional("car_settings"): dict,
         vol.Optional("add_car"): dict,
+        vol.Optional("forget_auth"): str,
     }
 )
 @websocket_api.async_response
@@ -140,3 +144,48 @@ async def ws_update(hass: HomeAssistant, connection: websocket_api.ActiveConnect
         connection.send_error(msg["id"], "invalid", str(err))
         return
     connection.send_result(msg["id"], ctrl.as_dict())
+
+
+@websocket_api.websocket_command({vol.Required("type"): "ladeplan/history", vol.Required("car"): str})
+@callback
+def ws_history(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
+    ctrl = _controller(hass)
+    if ctrl is None:
+        connection.send_error(msg["id"], "not_loaded", "Ladeplan er ikke sat op")
+        return
+    try:
+        connection.send_result(msg["id"], ctrl.history_for(msg["car"]))
+    except ValueError as err:
+        connection.send_error(msg["id"], "invalid", str(err))
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "ladeplan/history_edit",
+        vol.Required("session"): str,
+        vol.Optional("car"): str,
+        vol.Optional("delete", default=False): bool,
+    }
+)
+@websocket_api.async_response
+async def ws_history_edit(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
+    ctrl = _controller(hass)
+    if ctrl is None:
+        connection.send_error(msg["id"], "not_loaded", "Ladeplan er ikke sat op")
+        return
+    try:
+        await ctrl.async_history_edit(msg["session"], msg.get("car"), msg["delete"])
+    except ValueError as err:
+        connection.send_error(msg["id"], "invalid", str(err))
+        return
+    connection.send_result(msg["id"])
+
+
+@websocket_api.websocket_command({vol.Required("type"): "ladeplan/csv", vol.Optional("car"): str})
+@callback
+def ws_csv(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
+    ctrl = _controller(hass)
+    if ctrl is None:
+        connection.send_error(msg["id"], "not_loaded", "Ladeplan er ikke sat op")
+        return
+    connection.send_result(msg["id"], {"csv": ctrl.history_csv(msg.get("car"))})

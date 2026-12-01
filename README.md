@@ -3,6 +3,8 @@
 Smart-ladning af husstandens elbiler på én lader i Home Assistant – med eget panel i sidebaren.
 
 - **Flere biler:** hver bil har navn, batteri, ladeeffekt, batteri-sensor og sin egen ugeplan. Når kablet sættes i, spørger Ladeplan (i panelet og som besked på telefonen), hvilken bil det er. Svarer ingen inden 10 minutter, bruges standardbilen.
+- **Statistik pr. bil:** hver opladning registreres med kWh, pris pr. kvarter, kr/kWh, maks. kW og faser, batteri før/efter og sparet beløb. Totaler for denne og sidste uge/måned med udvikling, kørte km og pris pr. 100 km (med en km-tæller-sensor), månedssøjler og CSV-eksport. Biler kan holdes ude af statistikken.
+- **Genkendelse via Monta:** bruger Monta-laderen, ved Ladeplan hvordan ladningen blev godkendt (bil-id via AutoCharge, RFID-brik eller appen). Vælger man bilen én gang, huskes bil-id'et, og næste gang vælges bilen automatisk. Klient-ID og hemmelighed hentes fra Monta-integrationen.
 - **Ekstra lader til visning:** en lader, der ikke kan styres (fx Clever), kan vises med effekt, faser og dagens kWh.
 - **Tre tilstande:** Smart (følger reglerne), Lad nu, Fra.
 - **Ugeplan:** én regel pr. ugedag med "klar kl." og mål i % – eller ingen ladning den dag.

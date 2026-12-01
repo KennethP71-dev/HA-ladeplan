@@ -63,8 +63,18 @@ from .const import (
     STATUS_LABELS,
     STORAGE_KEY,
     STORAGE_VERSION,
+    VERSION,
 )
 from .planner import Plan, Slot, build_plan, next_deadline
+from .stats import car_stats, csv_rows, immediate_cost, today_key
+from .monta import MontaClient, MontaError, describe_charge, find_charge_point_id, find_credentials
+
+# Forsøg på at læse ladningen hos Monta efter tilslutning (sekunder efter kablet)
+IDENTIFY_DELAYS = (8, 20, 40)
+
+HISTORY_KEY = "ladeplan.history"
+HISTORY_DAYS = 730  # opladninger gemmes i 2 år
+RESUME_MINUTES = 15  # sættes kablet i igen inden for så lang tid, fortsætter opladningen
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -88,6 +98,8 @@ def new_car(name: str, capacity: float = DEFAULT_CAPACITY, power: float = DEFAUL
         "soc_source": "manuel",  # "manuel" (skyder) eller "bil" (sensor)
         "soc_sensor": None,
         "limit_sensor": None,
+        "odometer_sensor": None,
+        "stats": True,  # med i statistikken
         "rules": deepcopy(DEFAULT_RULES),
         "once": deepcopy(DEFAULT_ONCE),
     }
@@ -103,6 +115,10 @@ DEFAULT_STATE: dict[str, Any] = {
     "choose_until": None,  # standardbilen vælges automatisk herefter
     "needs_soc": False,  # bilen er sat i, men batteri % er ikke angivet endnu
     "view_day": None,  # {"date", "start"} til dagens kWh på visningsladeren
+    "session": None,  # opladningen i gang (fra kablet sættes i, til det tages ud)
+    "auth_map": {},  # Montas godkendelse (bil-id / RFID) -> bil, lært af brugerens valg
+    "monta_last": None,  # hvordan Monta godkendte seneste ladning
+    "recognized": None,  # nøglen, hvis bilen blev genkendt automatisk ved tilslutning
 }
 
 
@@ -142,6 +158,11 @@ class LadeplanController:
         self.command: dict[str, Any] | None = None
         self._fail_until: datetime | None = None
         self._car_unsub = None
+        self.history_store: Store = Store(hass, 1, HISTORY_KEY)
+        self.history: dict[str, Any] = {"sessions": [], "odo": {}, "rev": 0}
+        self._monta: MontaClient | None = None
+        self._monta_cp: int | None = None
+        self._identify_task = None
 
     # ---------- konfiguration ----------
     @property
@@ -181,6 +202,9 @@ class LadeplanController:
     async def async_start(self) -> None:
         stored = await self.store.async_load()
         self.state = _migrate_state(stored or {}, self.cfg)
+        hist = await self.history_store.async_load()
+        if hist:
+            self.history.update(hist)
 
         cfg = self.cfg
         watch = list(cfg.get(CONF_PRICE_ENTITIES, []))
@@ -233,6 +257,7 @@ class LadeplanController:
             self._car_unsub()
             self._car_unsub = None
         await self.store.async_save(self.state)
+        await self.history_store.async_save(self.history)
 
     def _watch_car_sensors(self) -> None:
         """Lyt på bilernes batteri-sensorer (kan ændres fra panelet)."""
@@ -294,8 +319,19 @@ class LadeplanController:
                 else (dt_util.now() + timedelta(minutes=CHOOSE_CAR_MINUTES)).isoformat()
             )
             self._start_session(self.car_id)
-            self.hass.async_create_task(self._notify_plugged())
+            self._session_begin()
+            self.state["recognized"] = None
+            if self._monta_client() and len(self.state["cars"]) > 1:
+                if self._identify_task:
+                    self._identify_task.cancel()
+                self._identify_task = self.hass.async_create_task(self._identify(dt_util.now()))
+            else:
+                self.hass.async_create_task(self._notify_plugged())
         elif was_plugged and not plugged_now:
+            if self._identify_task:
+                self._identify_task.cancel()
+                self._identify_task = None
+            self._session_finish()
             self.state["needs_soc"] = False
             self.state["car_confirmed"] = False
             self.state["choose_until"] = None
@@ -307,6 +343,7 @@ class LadeplanController:
 
     @callback
     def _on_energy(self, _event: Event) -> None:
+        self._session_meter()
         if self._update_soc_estimate():
             self.hass.async_create_task(self.async_refresh())
 
@@ -316,6 +353,12 @@ class LadeplanController:
         if self._last_live_push and (now - self._last_live_push).total_seconds() < LIVE_THROTTLE_S:
             return
         self._last_live_push = now
+        sess = self.state.get("session")
+        live = self.live()
+        if sess and live and live["charging"]:
+            sess["peak_kw"] = max(sess.get("peak_kw") or 0, live["kw"])
+            if live.get("active_phases"):
+                sess["phases"] = max(sess.get("phases") or 0, live["active_phases"])
         self._check_command()
         async_dispatcher_send(self.hass, SIGNAL_UPDATE)
 
@@ -411,6 +454,23 @@ class LadeplanController:
         age = (dt_util.now() - state.last_updated).total_seconds()
         return age <= SOC_FRESH_HOURS * 3600
 
+    def _source_name(self, entity_id: str | None) -> str | None:
+        """Navnet på det, der leverer bilens batteriniveau (integration eller enhed)."""
+        if not entity_id:
+            return None
+        from homeassistant.helpers import entity_registry as er  # noqa: PLC0415
+
+        from homeassistant.loader import async_get_loaded_integration  # noqa: PLC0415
+
+        entry = er.async_get(self.hass).async_get(entity_id)
+        if entry and entry.platform:
+            try:
+                return async_get_loaded_integration(self.hass, entry.platform).name
+            except Exception:  # noqa: BLE001 – ikke indlæst endnu
+                return entry.platform
+        state = self.hass.states.get(entity_id)
+        return state.name if state else entity_id
+
     def _car_limit(self, cid: str) -> float | None:
         entity = self.state["cars"][cid].get("limit_sensor")
         return _num(self.hass.states.get(entity)) if entity else None
@@ -427,8 +487,14 @@ class LadeplanController:
         if cid not in self.state["cars"]:
             raise ValueError("Ukendt bil")
         changed = cid != self.state.get("active_car")
+        self._learn_auth(cid)
         self.state["active_car"] = cid
         self.state["car_confirmed"] = True
+        sess = self.state.get("session")
+        if sess and sess["car"] != cid:
+            sess["car"] = cid
+            if sess["kwh"] < 0.5:
+                sess["soc_start"] = self.state["cars"][cid]["soc"]
         self.state["choose_until"] = None
         if changed or self.state["needs_soc"]:
             self._start_session(cid)
@@ -448,6 +514,13 @@ class LadeplanController:
             self.state["car_confirmed"] = True  # ingen svar – standardbilen bruges
             self.state["choose_until"] = None
         self._update_soc_estimate()
+        self._session_meter()
+        self._record_odometers()
+        sess = self.state.get("session")
+        live = self.live()
+        if sess and ((live and live["charging"]) or self._charger_on()):
+            if self.state["mode"] not in sess["modes"]:
+                sess["modes"].append(self.state["mode"])
         self._check_command()
         await self.async_refresh()
 
@@ -504,6 +577,249 @@ class LadeplanController:
             car["soc"] = round(new_soc, 1)
             return True
         return False
+
+    # ---------- genkendelse via Monta ----------
+    def _monta_client(self) -> MontaClient | None:
+        if self._monta is None:
+            creds = find_credentials(self.hass, self.cfg.get(CONF_CHARGER_SWITCH))
+            if creds:
+                self._monta = MontaClient(self.hass, *creds)
+        return self._monta
+
+    async def _identify(self, plugged_at: datetime) -> None:
+        """Se hos Monta, hvordan ladningen blev godkendt – og vælg bilen, hvis den er kendt."""
+        import asyncio  # noqa: PLC0415
+
+        client = self._monta_client()
+        found = None
+        waited = 0
+        try:
+            if self._monta_cp is None:
+                self._monta_cp = find_charge_point_id(
+                    self.hass, self.cfg.get(CONF_CHARGER_SWITCH)
+                ) or await client.first_charge_point()
+            for delay in IDENTIFY_DELAYS:
+                await asyncio.sleep(delay - waited)
+                waited = delay
+                charge = await client.latest_charge(self._monta_cp)
+                if not charge:
+                    continue
+                created = _parse_dt(charge.get("createdAt"))
+                if created and created < plugged_at - timedelta(minutes=3):
+                    continue  # en gammel ladning – ny er ikke oprettet endnu
+                found = describe_charge(charge)
+                break
+        except asyncio.CancelledError:
+            raise
+        except (MontaError, Exception) as err:  # noqa: BLE001
+            _LOGGER.info("Ladeplan: kunne ikke læse ladningen hos Monta: %s", err)
+        finally:
+            self._identify_task = None
+
+        if found:
+            found["at"] = dt_util.now().isoformat()
+            self.state["monta_last"] = found
+            cid = self.state["auth_map"].get(found["key"]) if found.get("key") else None
+            if cid in self.state["cars"] and self.plugged:
+                _LOGGER.info("Ladeplan: Monta genkendte %s", self.state["cars"][cid]["name"])
+                self.state["recognized"] = found["key"]
+                await self.async_select_car(cid)
+                self._apply_monta_soc(found)
+                if self.state["needs_soc"]:
+                    await self._notify_plugged()
+                return
+            if self.state["car_confirmed"] and self.plugged:
+                self._learn_auth(self.car_id)  # brugeren valgte bilen, mens vi ventede på Monta
+            self._apply_monta_soc(found)
+        if self.plugged and not self.state["car_confirmed"]:
+            await self._notify_plugged()
+        async_dispatcher_send(self.hass, SIGNAL_UPDATE)
+
+    def _apply_monta_soc(self, found: dict[str, Any]) -> None:
+        soc = found.get("soc")
+        if soc is None or self._car_soc_fresh(self.car_id):
+            return
+        car = self.car
+        car.update(soc=round(soc, 1), soc_base=soc, meter_base=self._meter(),
+                   soc_set_at=dt_util.now().isoformat(), soc_source="monta")
+        self.state["needs_soc"] = False
+
+    def _learn_auth(self, cid: str) -> None:
+        """Brugeren har valgt bilen: husk Montas bil-id/RFID for denne ladning."""
+        last = self.state.get("monta_last")
+        if not last or not last.get("key") or not self.plugged:
+            return
+        sess = self.state.get("session")
+        if not sess or (_parse_dt(last.get("at")) or dt_util.now()) < (_parse_dt(sess["start"]) or dt_util.now()):
+            return  # Montas svar hører til en tidligere tilslutning
+        if self.state["auth_map"].get(last["key"]) != cid:
+            self.state["auth_map"][last["key"]] = cid
+            _LOGGER.info("Ladeplan: husker %s som %s", last["key"], self.state["cars"][cid]["name"])
+
+    # ---------- opladninger og statistik ----------
+    def _price_at(self, when: datetime) -> float | None:
+        for s in self._slots:
+            if s.start <= when < s.end:
+                return s.price
+        return None
+
+    def _session_begin(self) -> None:
+        now = dt_util.now()
+        sessions = self.history["sessions"]
+        last = sessions[-1] if sessions else None
+        if (
+            last and last.get("end") and last["car"] == self.car_id
+            and (now - _parse_dt(last["end"])).total_seconds() < RESUME_MINUTES * 60
+        ):
+            # Kablet var kun taget ud kort – fortsæt den samme opladning
+            sessions.pop()
+            last.pop("end", None)
+            last.update(
+                meter_last=self._meter(),
+                modes=[m for m in [last.get("mode_key")] if m],
+                prices=[],
+                slots={k: [kw, p] for k, kw, p in last.get("slots", [])},
+            )
+            self.state["session"] = last
+            self._history_changed()
+            return
+        self.state["session"] = {
+            "id": f"{now.strftime('%Y%m%d%H%M%S')}-{secrets.token_hex(2)}",
+            "car": self.car_id,
+            "start": now.isoformat(),
+            "meter_last": self._meter(),
+            "kwh": 0.0,
+            "cost": 0.0,
+            "slots": {},
+            "peak_kw": None,
+            "phases": None,
+            "soc_start": self.car["soc"],
+            "modes": [],
+            "prices": [
+                [s.start.isoformat(), s.price]
+                for s in self._slots
+                if s.end > now and s.start < now + timedelta(hours=24)
+            ],
+        }
+        self.hass.async_create_task(self.store.async_save(self.state))
+
+    def _session_meter(self) -> None:
+        sess = self.state.get("session")
+        meter = self._meter()
+        if not sess or meter is None:
+            return
+        last = sess.get("meter_last")
+        sess["meter_last"] = meter
+        if last is None:
+            return
+        delta = meter - last
+        if delta <= 0 or delta > 60:  # nulstillet måler eller urimeligt spring
+            return
+        now = dt_util.now()
+        price = self._price_at(now)
+        if price is None:
+            price = sess.get("last_price") or 0.0
+        sess["last_price"] = price
+        key = now.replace(minute=now.minute // 15 * 15, second=0, microsecond=0).isoformat()
+        slot = sess["slots"].setdefault(key, [0.0, price])
+        slot[0] = round(slot[0] + delta, 4)
+        slot[1] = price
+        sess["kwh"] = round(sess["kwh"] + delta, 4)
+        sess["cost"] = round(sess["cost"] + delta * price, 4)
+        self.store.async_delay_save(lambda: self.state, 30)
+
+    def _session_finish(self) -> None:
+        self._session_meter()
+        sess = self.state.get("session")
+        self.state["session"] = None
+        if not sess or sess["kwh"] < 0.1:
+            return
+        car = self.state["cars"].get(sess["car"])
+        kw = sess.get("peak_kw") or (car["power"] if car else self.power)
+        prices = [(_parse_dt(s), p) for s, p in sess.get("prices") or []]
+        start = _parse_dt(sess["start"])
+        imm = immediate_cost(prices, start, sess["kwh"], kw) if prices else None
+        record = {
+            "id": sess["id"],
+            "car": sess["car"],
+            "start": sess["start"],
+            "end": dt_util.now().isoformat(),
+            "kwh": round(sess["kwh"], 3),
+            "cost": round(sess["cost"], 2),
+            "peak_kw": round(sess["peak_kw"], 2) if sess.get("peak_kw") else None,
+            "phases": sess.get("phases"),
+            "soc_start": sess.get("soc_start"),
+            "soc_end": car["soc"] if car else None,
+            "mode": "Lad nu" if MODE_NOW in sess.get("modes", []) else "Smart",
+            "mode_key": MODE_NOW if MODE_NOW in sess.get("modes", []) else MODE_SMART,
+            "saved": round(imm - sess["cost"], 2) if imm is not None and imm > sess["cost"] else (0.0 if imm is not None else None),
+            "slots": sorted([k, round(v[0], 3), v[1]] for k, v in sess["slots"].items()),
+        }
+        self.history["sessions"].append(record)
+        cutoff = dt_util.now() - timedelta(days=HISTORY_DAYS)
+        self.history["sessions"] = [s for s in self.history["sessions"] if _parse_dt(s["start"]) >= cutoff]
+        self._history_changed()
+
+    def _history_changed(self) -> None:
+        self.history["rev"] = self.history.get("rev", 0) + 1
+        self.history_store.async_delay_save(lambda: self.history, 5)
+        self.hass.async_create_task(self.store.async_save(self.state))
+
+    def _record_odometers(self) -> None:
+        day = today_key(dt_util.now())
+        odo = self.history.setdefault("odo", {})
+        changed = False
+        for cid, car in self.state["cars"].items():
+            value = _num(self.hass.states.get(car.get("odometer_sensor") or ""))
+            if value is None or value <= 0:
+                continue
+            days = odo.setdefault(cid, {})
+            cur = days.get(day)
+            if not isinstance(cur, list):
+                days[day] = [value, value]
+                changed = True
+            elif cur[1] != value:
+                cur[1] = value
+                changed = True
+        if changed:
+            self.history_store.async_delay_save(lambda: self.history, 60)
+
+    def history_for(self, cid: str) -> dict[str, Any]:
+        car = self.state["cars"].get(cid)
+        if car is None:
+            raise ValueError("Ukendt bil")
+        sessions = [s for s in self.history["sessions"] if s["car"] == cid]
+        now = dt_util.now()
+        sess = self.state.get("session")
+        current = None
+        if sess and sess["car"] == cid:
+            current = {"start": sess["start"], "kwh": round(sess["kwh"], 2), "cost": round(sess["cost"], 2)}
+        return {
+            "car": cid,
+            "stats": car_stats(sessions, self.history.get("odo", {}).get(cid, {}), now),
+            "sessions": sorted(sessions, key=lambda s: s["start"], reverse=True)[:60],
+            "current": current,
+            "has_odometer": bool(car.get("odometer_sensor")),
+            "rev": self.history.get("rev", 0),
+        }
+
+    def history_csv(self, cid: str | None) -> str:
+        names = {k: v["name"] for k, v in self.state["cars"].items()}
+        sessions = [s for s in self.history["sessions"] if cid is None or s["car"] == cid]
+        return csv_rows(sessions, names)
+
+    async def async_history_edit(self, sid: str, car: str | None, delete: bool) -> None:
+        sessions = self.history["sessions"]
+        for i, s in enumerate(sessions):
+            if s["id"] == sid:
+                if delete:
+                    sessions.pop(i)
+                elif car in self.state["cars"]:
+                    s["car"] = car
+                self._history_changed()
+                async_dispatcher_send(self.hass, SIGNAL_UPDATE)
+                return
+        raise ValueError("Ukendt opladning")
 
     @property
     def plugged(self) -> bool:
@@ -771,6 +1087,10 @@ class LadeplanController:
                 car["capacity"] = max(5.0, min(200.0, float(s["capacity"])))
             if s.get("power"):
                 car["power"] = max(1.0, min(22.0, float(s["power"])))
+            if "stats" in s:
+                car["stats"] = bool(s["stats"])
+            if "odometer_sensor" in s:
+                car["odometer_sensor"] = (str(s["odometer_sensor"]).strip() or None) if s["odometer_sensor"] else None
             for key in ("soc_sensor", "limit_sensor"):
                 if key in s:
                     car[key] = (str(s[key]).strip() or None) if s[key] else None
@@ -793,6 +1113,10 @@ class LadeplanController:
                 if self.state["active_car"] == cid:
                     self.state["active_car"] = self.state["default_car"]
                 sensors_changed = True
+        if data.get("forget_auth"):
+            self.state["auth_map"].pop(data["forget_auth"], None)
+        if "delete_car" in data:
+            self.state["auth_map"] = {k: v for k, v in self.state["auth_map"].items() if v in cars}
         if data.get("default_car") in cars:
             self.state["default_car"] = data["default_car"]
         if sensors_changed:
@@ -843,6 +1167,11 @@ class LadeplanController:
                     "soc": c["soc"],
                     "soc_set_at": c["soc_set_at"],
                     "soc_source": c.get("soc_source", "manuel"),
+                    "soc_base": c.get("soc_base"),
+                    "soc_source_name": self._source_name(c.get("soc_sensor")),
+                    "odometer_sensor": c.get("odometer_sensor"),
+                    "auth_keys": [k for k, v in self.state["auth_map"].items() if v == cid],
+                    "stats": c.get("stats", True),
                     "soc_sensor": c.get("soc_sensor"),
                     "limit_sensor": c.get("limit_sensor"),
                     "car_limit": self._car_limit(cid),
@@ -882,6 +1211,20 @@ class LadeplanController:
             },
             "prices": prices,
             "now": now.isoformat(),
+            "version": VERSION,
+            "history_rev": self.history.get("rev", 0),
+            "monta": {
+                "enabled": self._monta_client() is not None,
+                "last": self.state.get("monta_last"),
+                "recognized": self.state.get("recognized"),
+                "identifying": self._identify_task is not None,
+            },
+            "session": None if not self.state.get("session") else {
+                "car": self.state["session"]["car"],
+                "start": self.state["session"]["start"],
+                "kwh": round(self.state["session"]["kwh"], 2),
+                "cost": round(self.state["session"]["cost"], 2),
+            },
         }
 
 

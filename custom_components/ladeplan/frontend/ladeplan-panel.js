@@ -10,7 +10,8 @@ const DAYS = [
   ["fre", "Fredag"], ["lor", "Lørdag"], ["son", "Søndag"],
 ];
 const SOURCE_LABEL = { engang: "Kun næste ladning", ...Object.fromEntries(DAYS.map(([k, n]) => [k, n])) };
-const TARGETS = [50, 60, 70, 75, 80, 85, 90, 95, 100];
+const TARGETS = [30, 40, 50, 60, 70, 75, 80, 85, 90, 95, 100];
+const PANEL_VERSION = "0.9.0";
 
 const fmtTime = (iso) =>
   new Date(iso).toLocaleTimeString("da-DK", { hour: "2-digit", minute: "2-digit" });
@@ -105,8 +106,10 @@ class LadeplanPanel extends HTMLElement {
       ${this._atCharger(d) ? `${this._modes(d)}${this._commandCard(d)}${this._planCard(d)}` : this._notAtCharger(d)}
       ${this._onceCard(d)}
       ${this._rulesCard(d)}
+      ${this._statsCard(d)}
       ${this._viewCard(d)}
-      <div class="foot"><a href="/config/integrations/integration/ladeplan">Indstillinger for ladere og priser</a></div>
+      ${d.version && d.version !== PANEL_VERSION ? `<div class="note">Panelet er en ældre version (${PANEL_VERSION}) end integrationen (${esc(d.version)}). Genindlæs siden med Ctrl+F5 – på telefonen: luk og åbn appen.</div>` : ""}
+      <div class="foot"><a href="/config/integrations/integration/ladeplan">Indstillinger for ladere og priser</a> · version ${PANEL_VERSION}</div>
     </div>${this._confirmSheet(d)}${this._carSheet(d)}`;
     this._wireMenu();
     this._wire();
@@ -141,8 +144,22 @@ class LadeplanPanel extends HTMLElement {
       <div class="muted">Hvilken bil lader?</div>
       <div class="choose-btns">${d.cars.map((c) =>
         `<button data-choose="${c.id}" class="${c.id === d.active_car ? "primary" : ""}">${esc(c.name)}</button>`).join("")}</div>
+      ${this._montaLine(d)}
       ${mins != null ? `<div class="muted small">${esc(def ? def.name : "")} vælges automatisk om ${mins} min</div>` : ""}
     </div>`;
+  }
+
+  _montaLine(d) {
+    const m = d.monta || {};
+    if (!m.enabled) return "";
+    if (m.identifying) return `<div class="mline"><ha-icon icon="mdi:loading" class="spin"></ha-icon>Spørger Monta, hvilken bil det er…</div>`;
+    const l = m.last;
+    if (!l) return `<div class="mline muted"><ha-icon icon="mdi:help-circle-outline"></ha-icon>Monta har ikke oprettet en ladning endnu (fx venter på swipe).</div>`;
+    const how = l.type === "vehicleId" ? `bil-id ${esc(l.id || l.vehicle_id || "")}`
+      : l.type === "rfid" ? `RFID-brik ${esc(l.id || "")}` : l.type === "app" ? "Monta-appen" : esc(l.type || "ukendt");
+    const known = l.key ? d.cars.find((c) => (c.auth_keys || []).includes(l.key)) : null;
+    return `<div class="mline"><ha-icon icon="mdi:card-account-details-outline"></ha-icon><span>Monta: godkendt via ${how}${
+      l.key && !known ? " – vælg bilen, så huskes den til næste gang" : l.type === "app" ? " – bilen kan ikke genkendes" : ""}</span></div>`;
   }
 
   _carChips(d) {
@@ -161,6 +178,129 @@ class LadeplanPanel extends HTMLElement {
       <div class="h">${esc(vc.name)} er ikke ved laderen</div>
       <div class="muted">Planen følger ${d.plugged ? "bilen ved laderen" : "den sidst tilsluttede bil"}: ${esc(ac ? ac.name : "")}. Her kan du rette ${esc(vc.name)}s batteri og ugeplan.</div>
       ${d.plugged ? `<button id="make-active" data-car="${vc.id}">Det er ${esc(vc.name)}, der står ved laderen</button>` : ""}
+    </div>`;
+  }
+
+  // ---------- statistik ----------
+  _ensureHistory(d) {
+    const vc = this._viewCar(d);
+    if (!vc.stats) return;
+    const h = this._hist;
+    if (this._histLoading || (h && h.car === vc.id && h.rev === d.history_rev)) return;
+    this._histLoading = true;
+    this._hass.callWS({ type: "ladeplan/history", car: vc.id }).then((res) => {
+      this._hist = { car: vc.id, rev: d.history_rev, data: res };
+    }).catch(() => {
+      this._hist = { car: vc.id, rev: d.history_rev, data: null, error: true };
+    }).finally(() => { this._histLoading = false; this._render(); });
+  }
+
+  _statsCard(d) {
+    const vc = this._viewCar(d);
+    if (!vc.stats) return "";
+    this._ensureHistory(d);
+    const h = this._hist && this._hist.car === vc.id ? this._hist.data : null;
+    if (!h && this._hist && this._hist.car === vc.id && this._hist.error) {
+      return `<div class="card"><div class="h">Statistik for ${esc(vc.name)}</div><div class="muted">Kunne ikke hente statistikken.</div></div>`;
+    }
+    if (!h) return `<div class="card"><div class="h">Statistik for ${esc(vc.name)}</div><div class="muted">Henter…</div></div>`;
+    const per = this._period || "month";
+    const p = h.stats.periods[per];
+    const kr = (v, dec = 0) => v == null ? "–" : `${v.toLocaleString("da-DK", { minimumFractionDigits: dec, maximumFractionDigits: dec })} kr`;
+    const num = (v, dec = 1) => v == null ? "–" : v.toLocaleString("da-DK", { minimumFractionDigits: dec, maximumFractionDigits: dec });
+    const arrow = (pct, goodWhenDown = true) => {
+      if (pct == null) return `<span class="tr muted">ingen sammenligning</span>`;
+      if (pct === 0) return `<span class="tr muted">= ${p.vs}</span>`;
+      const up = pct > 0;
+      const cls = (up === goodWhenDown) ? "bad" : "good";
+      return `<span class="tr ${cls}">${up ? "▲" : "▼"} ${Math.abs(pct)} % mod ${p.vs}</span>`;
+    };
+    const avgTrend = p.trend.avg == null ? `<span class="tr muted">ingen sammenligning</span>`
+      : `<span class="tr ${p.trend.avg > 0 ? "bad" : "good"}">${p.trend.avg > 0 ? "▲" : "▼"} ${num(Math.abs(p.trend.avg), 2)} kr mod ${p.vs}</span>`;
+    const cur = h.current || (d.session && d.session.car === vc.id ? d.session : null);
+    const tabs = [["week", "Denne uge"], ["last_week", "Sidste uge"], ["month", "Denne md."], ["last_month", "Sidste md."]];
+    return `<div class="card stats">
+      <div class="row between"><div class="h">Statistik for ${esc(vc.name)}</div>
+        <button class="link" id="csv">Hent CSV</button></div>
+      ${cur ? `<div class="cur"><ha-icon icon="mdi:ev-plug-type2"></ha-icon>Opladning i gang: ${num(cur.kwh, 1)} kWh · ${kr(cur.cost, 2)}</div>` : ""}
+      <div class="tabs">${tabs.map(([k, n]) => `<button class="${k === per ? "sel" : ""}" data-period="${k}">${n}</button>`).join("")}</div>
+      <div class="kpis">
+        <div class="kpi"><div class="kl">Ladet</div><div class="kv">${num(p.kwh)} kWh</div>${arrow(p.trend.kwh)}</div>
+        <div class="kpi"><div class="kl">Pris i alt</div><div class="kv">${kr(p.cost)}</div>${arrow(p.trend.cost)}</div>
+        <div class="kpi"><div class="kl">Gns. pris</div><div class="kv">${p.avg == null ? "–" : `${num(p.avg, 2)} kr/kWh`}</div>${avgTrend}</div>
+        <div class="kpi"><div class="kl">Kørt</div><div class="kv">${p.km == null ? "–" : `${num(p.km, 0)} km`}</div>
+          <span class="tr muted">${p.count} ${p.count === 1 ? "opladning" : "opladninger"}</span></div>
+      </div>
+      ${p.kwh_100 != null ? `<div class="row between"><span class="muted">Pr. 100 km (hjemmeladning)</span><b>${num(p.kwh_100)} kWh · ${kr(p.kr_100)}</b></div>` : ""}
+      ${!h.has_odometer ? `<div class="muted small">Vælg en km-tæller under bilens indstillinger for at se kørte km og pris pr. km.</div>` : ""}
+      ${p.away_hint ? `<div class="note">Bilen har kørt mere, end hjemmeladningen dækker – der er sikkert ladet ude. Pr. 100 km er derfor for lavt.</div>` : ""}
+      ${p.saved > 0 ? `<div class="row between"><span class="muted">Sparet ved smart ladning</span><b class="good">${kr(p.saved)}</b></div>` : ""}
+      ${this._monthBars(h)}
+      ${this._sessionList(d, h)}
+    </div>`;
+  }
+
+  _monthBars(h) {
+    const m = h.stats.monthly;
+    const max = Math.max(1, ...m.map((x) => x.cost));
+    const names = ["jan", "feb", "mar", "apr", "maj", "jun", "jul", "aug", "sep", "okt", "nov", "dec"];
+    if (!m.some((x) => x.kwh > 0)) return "";
+    return `<div class="mb-head row between"><span class="h2">Pr. måned</span><span class="muted small">kr</span></div>
+      <div class="mbars">${m.map((x, i) => {
+        const mi = Number(x.month.slice(5, 7)) - 1;
+        return `<div class="mbar" title="${names[mi]} ${x.month.slice(0, 4)}: ${Math.round(x.cost)} kr · ${x.kwh} kWh">
+          <div class="mfill ${i === m.length - 1 ? "now" : ""}" style="height:${Math.max(2, x.cost / max * 100)}%"></div>
+          <span>${names[mi][0]}</span></div>`;
+      }).join("")}</div>`;
+  }
+
+  _sessionList(d, h) {
+    const all = h.sessions;
+    if (!all.length) return `<div class="muted small">Ingen afsluttede opladninger endnu. De registreres automatisk, når kablet tages ud.</div>`;
+    const list = this._showAll ? all : all.slice(0, 5);
+    const day = (iso) => new Date(iso).toLocaleDateString("da-DK", { weekday: "short", day: "numeric", month: "short" });
+    const f = (v, dec) => v == null ? "–" : v.toLocaleString("da-DK", { minimumFractionDigits: dec, maximumFractionDigits: dec });
+    return `<div class="h2">Opladninger</div>
+      ${list.map((s) => {
+        const open = this._openSession === s.id;
+        const avg = s.kwh ? s.cost / s.kwh : null;
+        return `<div class="ses ${open ? "open" : ""}">
+          <button class="ses-head" data-ses="${s.id}">
+            <span><b>${day(s.start)}</b> · ${fmtTime(s.start)}–${s.end ? fmtTime(s.end) : ""}</span><b>${f(s.cost, 0)} kr</b>
+            <span class="muted small">${f(s.kwh, 1)} kWh · ${f(avg, 2)} kr/kWh${s.peak_kw ? ` · ${f(s.peak_kw, 1)} kW` : ""}${s.phases ? ` · ${s.phases} faser` : ""}</span>
+            <span class="pill ${s.mode === "Lad nu" ? "warn" : ""}">${esc(s.mode || "")}</span>
+          </button>
+          ${open ? this._sessionDetail(d, s) : ""}
+        </div>`;
+      }).join("")}
+      ${all.length > 5 ? `<button class="link" id="show-all">${this._showAll ? "Vis færre" : `Vis alle ${all.length}`}</button>` : ""}`;
+  }
+
+  _sessionDetail(d, s) {
+    const slots = s.slots || [];
+    const f = (v, dec) => v == null ? "–" : v.toLocaleString("da-DK", { minimumFractionDigits: dec, maximumFractionDigits: dec });
+    let chart = "";
+    if (slots.length) {
+      const W = 320, H = 70, bw = W / slots.length;
+      const maxKw = Math.max(1, ...slots.map((x) => x[1] * 4));
+      const prices = slots.map((x) => x[2]);
+      const pmax = Math.max(...prices), pmin = Math.min(...prices);
+      const py = (p) => 6 + (1 - (p - pmin) / ((pmax - pmin) || 1)) * (H - 20);
+      chart = `<svg viewBox="0 0 ${W} ${H + 12}" class="chart" role="img" aria-label="Effekt og pris under opladningen">
+        ${slots.map((x, i) => `<rect class="bar on" x="${(i * bw + 0.5).toFixed(1)}" y="${(H - x[1] * 4 / maxKw * (H - 8)).toFixed(1)}" width="${Math.max(1, bw - 1).toFixed(1)}" height="${(x[1] * 4 / maxKw * (H - 8)).toFixed(1)}" rx="1"><title>${fmtTime(x[0])}: ${f(x[1] * 4, 1)} kW · ${f(x[2], 2)} kr/kWh</title></rect>`).join("")}
+        <polyline class="pline" fill="none" points="${slots.map((x, i) => `${(i * bw + bw / 2).toFixed(1)},${py(x[2]).toFixed(1)}`).join(" ")}"/>
+        <text x="0" y="${H + 11}" class="lbl">${fmtTime(slots[0][0])}</text><text x="${W}" y="${H + 11}" class="lbl" text-anchor="end">${fmtTime(slots[slots.length - 1][0])}</text>
+      </svg><div class="legend"><span><i class="sw on"></i>kW</span><span><i class="sw line"></i>pris ${f(pmin, 2)}–${f(pmax, 2)} kr/kWh</span></div>`;
+    }
+    const others = d.cars.filter((c) => c.id !== s.car);
+    return `<div class="ses-detail">
+      ${chart}
+      <div class="row between"><span class="muted">Batteri</span><span>${s.soc_start != null ? Math.round(s.soc_start) : "–"} % → ${s.soc_end != null ? Math.round(s.soc_end) : "–"} %</span></div>
+      ${s.saved != null ? `<div class="row between"><span class="muted">Sparet mod at lade med det samme</span><span class="${s.saved > 0 ? "good" : ""}">${f(s.saved, 2)} kr</span></div>` : ""}
+      <div class="row between gap">
+        ${others.length ? `<select data-move="${s.id}" aria-label="Flyt til anden bil"><option value="">Flyt til bil…</option>${others.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join("")}</select>` : "<span></span>"}
+        <button class="link danger-text" data-del="${s.id}">${this._confirmDel === s.id ? "Tryk igen for at slette" : "Slet"}</button>
+      </div>
     </div>`;
   }
 
@@ -193,6 +333,7 @@ class LadeplanPanel extends HTMLElement {
     const sensors = Object.keys(this._hass.states).filter((e) => e.startsWith("sensor.") || e.startsWith("number."))
       .filter((e) => (this._hass.states[e].attributes.unit_of_measurement || "") === "%");
     const isDefault = c && c.id === d.default_car;
+    const kms = Object.keys(this._hass.states).filter((e) => e.startsWith("sensor.") && (this._hass.states[e].attributes.unit_of_measurement || "") === "km");
     const dr = s.draft || {};
     const v = (k, fallback) => esc(dr[k] ?? fallback ?? "");
     return `<div class="scrim" id="car-scrim"></div>
@@ -204,6 +345,12 @@ class LadeplanPanel extends HTMLElement {
         ${c ? `<label>Batteri-sensor<input id="cs-soc" data-draft="soc" list="pct" type="text" value="${v("soc", c.soc_sensor)}" placeholder="valgfri"></label>
         <label>Ladegrænse-sensor<input id="cs-lim" data-draft="lim" list="pct" type="text" value="${v("lim", c.limit_sensor)}" placeholder="valgfri"></label>
         <datalist id="pct">${sensors.map((e) => `<option value="${e}">`).join("")}</datalist>
+        <label>Km-tæller<input id="cs-odo" data-draft="odo" list="kmlist" type="text" value="${v("odo", c.odometer_sensor)}" placeholder="valgfri"></label>
+        <datalist id="kmlist">${kms.map((e) => `<option value="${e}">`).join("")}</datalist>
+        <label>Med i statistik<ha-switch id="cs-stats" ${(dr.stats ?? c.stats) ? "checked" : ""}></ha-switch></label>
+        ${(c.auth_keys || []).length ? `<div class="h2">Genkendes af Monta via</div>${c.auth_keys.map((k) => `
+          <div class="row between"><span class="small">${k.startsWith("vehicleId:") ? "Bil-id" : "RFID-brik"} ${esc(k.split(":").slice(1).join(":"))}</span>
+          <button class="link danger-text" data-forget="${esc(k)}">Glem</button></div>`).join("")}` : ""}
         <label>Standardbil<ha-switch id="cs-default" ${isDefault ? "checked disabled" : dr.def ? "checked" : ""}></ha-switch></label>
         <div class="muted small">Standardbilen vælges, når ingen svarer på, hvilken bil der er sat i.</div>` : ""}
         <div class="sheet-actions">
@@ -214,6 +361,34 @@ class LadeplanPanel extends HTMLElement {
       </div>`;
   }
 
+  // Hvor kommer batteriniveauet fra, og hvor gammelt er det
+  _socSource(c) {
+    if (!c.soc_set_at) return { icon: "mdi:help-circle-outline", text: "Batteriniveauet er ikke angivet endnu", stale: true };
+    const at = new Date(c.soc_set_at);
+    const hours = (Date.now() - at) / 3600e3;
+    const when = `${fmtDay(c.soc_set_at)} kl. ${fmtTime(c.soc_set_at)}`;
+    const age = hours < 1 ? `${Math.max(1, Math.round(hours * 60))} min siden`
+      : hours < 48 ? `${Math.round(hours)} timer siden` : `${Math.round(hours / 24)} dage siden`;
+    const grown = c.soc_base != null && Math.round(c.soc) > Math.round(c.soc_base);
+    const base = c.soc_base != null ? Math.round(c.soc_base) : null;
+    if (c.soc_source === "monta") {
+      return grown
+        ? { icon: "mdi:calculator-variant-outline", text: `Anslået: ${base} % fra Monta + ladet siden`, sub: `Aflæst ${when} (${age})` }
+        : { icon: "mdi:ev-station", text: "Aflæst fra Monta-laderen", sub: `${when} (${age})`, stale: hours > 6 };
+    }
+    if (c.soc_source === "bil") {
+      const via = c.soc_source_name ? ` via ${esc(c.soc_source_name)}` : "";
+      return grown
+        ? { icon: "mdi:calculator-variant-outline", text: `Anslået: ${base} % aflæst fra bilen${via} + ladet siden`,
+            sub: `Aflæst ${when} (${age})` }
+        : { icon: "mdi:car-connected", text: `Aflæst automatisk fra bilen${via}`,
+            sub: `Senest opdateret ${when} (${age})`, stale: hours > 6 };
+    }
+    return grown
+      ? { icon: "mdi:calculator-variant-outline", text: `Anslået: ${base} % angivet manuelt + ladet siden`, sub: `Angivet ${when} (${age})` }
+      : { icon: "mdi:gesture-tap", text: "Angivet manuelt med skyderen", sub: `${when} (${age})`, stale: hours > 24 };
+  }
+
   _hero(d) {
     const c = this._viewCar(d);
     const here = this._atCharger(d);
@@ -221,9 +396,7 @@ class LadeplanPanel extends HTMLElement {
     const target = here && d.plan ? d.plan.target : 80;
     const tone = here && (d.status === "lader" || d.status === "lad_nu") ? "on" : here && d.plugged ? "idle" : "off";
     const ask = here && d.plugged && d.needs_soc && d.car_confirmed;
-    const when = c.soc_set_at ? `${fmtDay(c.soc_set_at)} ${fmtTime(c.soc_set_at)}` : null;
-    const setAt = !when ? "ikke angivet endnu"
-      : c.soc_source === "bil" ? `fra bilen ${when}` : `angivet ${when}`;
+    const src = this._socSource(c);
     const limit = c.car_limit != null ? Math.round(c.car_limit) : null;
     const statusText = here ? d.status_label : "Ikke ved laderen";
     return `<div class="card hero ${ask ? "ask" : ""}">
@@ -235,6 +408,8 @@ class LadeplanPanel extends HTMLElement {
         <button class="icon-btn" id="car-settings" aria-label="Indstillinger for ${esc(c.name)}"><ha-icon icon="mdi:cog-outline"></ha-icon></button>
       </div>
       <div class="muted small">${esc(c.name)} · ${c.capacity} kWh · ${c.power} kW</div>
+      ${here && d.plugged && d.monta && d.monta.recognized && (c.auth_keys || []).includes(d.monta.recognized)
+        ? `<div class="mline good"><ha-icon icon="mdi:check-decagram"></ha-icon>Genkendt automatisk af Monta</div>` : ""}
       <div class="battery"><div class="fill ${tone}" style="width:${soc}%"></div><div class="target" style="left:${target}%" title="Mål ${target} %"></div></div>
       ${here ? this._live(d) : ""}
       ${ask ? `<div class="ask-text">${esc(c.name)} er sat i. Hvor meget strøm er der på?</div>` : ""}
@@ -242,7 +417,10 @@ class LadeplanPanel extends HTMLElement {
         <input id="soc" type="range" min="0" max="100" step="1" value="${soc}" aria-label="Batteri nu">
         <button id="soc-save" class="${ask ? "primary" : ""}">${ask ? "Gem" : c.soc_source === "bil" ? "Overstyr" : "Ret"}</button>
       </div>
-      <div class="muted small">Anslået ud fra ladningen · ${setAt}${limit != null ? ` · bilens ladegrænse ${limit} %` : ""}</div>
+      <div class="src ${src.stale ? "stale" : ""}"><ha-icon icon="${src.icon}"></ha-icon><div>
+        <div>${src.text}</div>${src.sub ? `<div class="muted small">${src.sub}</div>` : ""}
+      </div></div>
+      ${limit != null ? `<div class="muted small">Bilens ladegrænse: ${limit} %</div>` : ""}
       ${limit != null && target > limit ? `<div class="note">Målet (${target} %) er højere end bilens ladegrænse (${limit} %). Bilen stopper ved ${limit} %.</div>` : ""}
     </div>`;
   }
@@ -455,7 +633,8 @@ class LadeplanPanel extends HTMLElement {
       </div>`;
     }).join("");
     return `<div class="card">
-      <div class="row between"><div class="h">Ugeplan${d.cars.length > 1 ? ` for ${esc(this._viewCar(d).name)}` : ""}</div><div class="muted small">Klar kl. · mål</div></div>
+      <div class="h">Ugeplan${d.cars.length > 1 ? ` for ${esc(this._viewCar(d).name)}` : ""}</div>
+      <div class="day head"><span></span><span></span><span>Klar kl.</span><span>Mål</span></div>
       ${rows}
       <button id="copy-mon" class="link">Kopiér mandag til tirsdag–fredag</button>
     </div>`;
@@ -463,7 +642,7 @@ class LadeplanPanel extends HTMLElement {
 
   _target(id, value, rule = "") {
     return `<label class="tgt">Mål <b id="${id}-out">${value} %</b>
-      <input id="${id}" ${rule ? `data-rule="${rule}" data-field="target"` : ""} type="range" min="20" max="100" step="5" value="${value}"></label>`;
+      <input id="${id}" ${rule ? `data-rule="${rule}" data-field="target"` : ""} type="range" min="30" max="100" step="5" value="${value}"></label>`;
   }
 
   _wire() {
@@ -513,6 +692,35 @@ class LadeplanPanel extends HTMLElement {
     });
     $("#cmd-retry")?.addEventListener("click", () => this._send({ retry: true }));
 
+    // Statistik
+    $$("[data-period]").forEach((b) => b.addEventListener("click", () => { this._period = b.dataset.period; this._render(true); }));
+    $$("[data-ses]").forEach((b) => b.addEventListener("click", () => {
+      this._openSession = this._openSession === b.dataset.ses ? null : b.dataset.ses;
+      this._confirmDel = null; this._render(true);
+    }));
+    $("#show-all")?.addEventListener("click", () => { this._showAll = !this._showAll; this._render(true); });
+    $$("[data-del]").forEach((b) => b.addEventListener("click", async () => {
+      if (this._confirmDel !== b.dataset.del) { this._confirmDel = b.dataset.del; this._render(true); return; }
+      this._confirmDel = null;
+      await this._hass.callWS({ type: "ladeplan/history_edit", session: b.dataset.del, delete: true }).catch((e) => this._toast(e.message));
+    }));
+    $$("select[data-move]").forEach((el) => el.addEventListener("change", async () => {
+      if (!el.value) return;
+      await this._hass.callWS({ type: "ladeplan/history_edit", session: el.dataset.move, car: el.value }).catch((e) => this._toast(e.message));
+    }));
+    $("#csv")?.addEventListener("click", async () => {
+      try {
+        const vc = this._viewCar(this._data);
+        const res = await this._hass.callWS({ type: "ladeplan/csv", car: vc.id });
+        const blob = new Blob(["\ufeff" + res.csv], { type: "text/csv;charset=utf-8" });
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = `ladeplan-${vc.name.replace(/[^\w.-]+/g, "_")}.csv`;
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+      } catch (e) { this._toast(e.message || "Kunne ikke hente CSV"); }
+    });
+
     // Biler
     $$("[data-choose]").forEach((b) => b.addEventListener("click", () => {
       this._view = b.dataset.choose;
@@ -533,6 +741,9 @@ class LadeplanPanel extends HTMLElement {
       if (!this._carEdit) return;
       this._carEdit.draft = { ...(this._carEdit.draft || {}), [el.dataset.draft]: el.value };
     }));
+    $("#cs-stats")?.addEventListener("change", (e) => {
+      if (this._carEdit) this._carEdit.draft = { ...(this._carEdit.draft || {}), stats: e.target.checked };
+    });
     $("#cs-default")?.addEventListener("change", (e) => {
       if (this._carEdit) this._carEdit.draft = { ...(this._carEdit.draft || {}), def: e.target.checked };
     });
@@ -544,15 +755,22 @@ class LadeplanPanel extends HTMLElement {
       const base = { name: val("cs-name").trim(), capacity: Number(val("cs-cap")), power: Number(val("cs-pow")) };
       const id = this._carEdit.id;
       const makeDefault = (this._carEdit.draft || {}).def ?? this.shadowRoot.getElementById("cs-default")?.checked;
+      this._editDraft = this._carEdit.draft;
       this._carEdit = null;
       if (!id) {
         this._send({ add_car: base });
       } else {
-        const payload = { car_settings: { id, ...base, soc_sensor: val("cs-soc").trim(), limit_sensor: val("cs-lim").trim() } };
+        const dr = this._editDraft || {};
+        const payload = { car_settings: { id, ...base, soc_sensor: val("cs-soc").trim(), limit_sensor: val("cs-lim").trim(),
+          odometer_sensor: val("cs-odo").trim(), stats: dr.stats ?? this.shadowRoot.getElementById("cs-stats")?.checked ?? true } };
         if (makeDefault) payload.default_car = id;
         this._send(payload);
       }
     });
+    $$("[data-forget]").forEach((b) => b.addEventListener("click", () => {
+      const key = b.dataset.forget;
+      this._send({ forget_auth: key });
+    }));
     $("#cs-delete")?.addEventListener("click", () => {
       if (!this._carEdit.confirmDelete) { this._carEdit.confirmDelete = true; this._render(true); return; }
       const id = this._carEdit.id;
@@ -647,6 +865,31 @@ button.chip.add { padding:8px 10px; } button.chip.add ha-icon { --mdc-icon-size:
 .sheet label { font-size:14px; } .sheet input[type=text], .sheet input[type=number] { font:inherit; color:inherit; width:55%;
   background:var(--secondary-background-color, transparent); border:1px solid var(--divider-color); border-radius:8px; padding:8px; box-sizing:border-box; }
 .danger-text { color:var(--error-color, #db4437); align-self:center; }
+.stats .tabs { display:grid; grid-template-columns:repeat(4, 1fr); gap:6px; }
+.stats .tabs button { padding:7px 2px; font-size:12.5px; color:var(--secondary-text-color); }
+.stats .tabs button.sel { border:2px solid var(--primary-color); color:var(--primary-color); background:rgba(var(--rgb-primary-color, 3,169,244), .08); }
+.kpis { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+.kpi { background:var(--secondary-background-color, rgba(127,127,127,.08)); border-radius:10px; padding:8px 10px; display:flex; flex-direction:column; gap:2px; }
+.kl { font-size:12px; color:var(--secondary-text-color); } .kv { font-size:19px; font-weight:500; }
+.tr { font-size:12px; } .good { color:var(--lp-on); } .bad { color:var(--error-color, #db4437); }
+.cur { display:flex; align-items:center; gap:6px; font-size:14px; color:var(--lp-on); }
+.h2 { font-weight:500; margin-top:6px; }
+.mbars { display:flex; align-items:flex-end; gap:4px; height:70px; }
+.mbar { flex:1; height:100%; display:flex; flex-direction:column; justify-content:flex-end; align-items:center; gap:2px; }
+.mbar span { font-size:10px; color:var(--secondary-text-color); }
+.mfill { width:100%; border-radius:3px 3px 0 0; background:var(--disabled-text-color, #bdbdbd); opacity:.7; }
+.mfill.now { background:var(--primary-color); opacity:1; }
+.ses { border-top:1px solid var(--divider-color); }
+.ses-head { width:100%; border:none; border-radius:0; padding:8px 0; display:grid; grid-template-columns:1fr auto; gap:2px 8px; text-align:left; align-items:center; }
+.pill { font-size:11px; padding:1px 8px; border-radius:99px; background:rgba(var(--rgb-success-color, 67,160,71), .15); color:var(--lp-on); justify-self:end; }
+.pill.warn { background:rgba(var(--rgb-warning-color, 255,166,0), .18); color:var(--primary-text-color); }
+.ses-detail { display:flex; flex-direction:column; gap:6px; padding:0 0 10px; }
+.pline { stroke:var(--primary-color); stroke-width:1.5; }
+.sw.line { height:2px; background:var(--primary-color); vertical-align:3px; }
+.ses-detail select { font:inherit; color:inherit; background:var(--secondary-background-color, transparent); border:1px solid var(--divider-color); border-radius:8px; padding:6px; color-scheme:light dark; }
+.mline { display:flex; align-items:center; gap:6px; font-size:13px; color:var(--secondary-text-color); }
+.mline ha-icon { --mdc-icon-size:18px; } .mline.good { color:var(--lp-on); }
+.spin { animation:spin 1s linear infinite; }
 .ask-text { font-weight:500; margin-top:4px; }
 input[type=range] { flex:1; width:100%; accent-color:var(--primary-color); min-height:32px; }
 input[type=time] { font:inherit; color:inherit; background:var(--secondary-background-color, transparent); border:1px solid var(--divider-color);
@@ -675,7 +918,13 @@ button.primary { background:var(--primary-color); color:var(--text-primary-color
 label { display:flex; align-items:center; justify-content:space-between; font-size:14px; gap:8px; }
 .tgt { display:grid; grid-template-columns:auto 1fr; } .tgt input { grid-column:1 / -1; }
 .foot { text-align:center; font-size:12.5px; color:var(--secondary-text-color); } .foot a { color:var(--primary-color); }
-.day { display:grid; grid-template-columns:auto 1fr auto auto; align-items:center; gap:8px; padding:8px 0; border-top:1px solid var(--divider-color); }
+.day { display:grid; grid-template-columns:auto 1fr 96px 84px; align-items:center; gap:8px; padding:8px 0; border-top:1px solid var(--divider-color); }
+.day input[type=time], .day select { width:100%; box-sizing:border-box; }
+.day.head { border-top:none; padding:2px 0 0; font-size:12.5px; color:var(--secondary-text-color); }
+.day.head span:nth-child(3), .day.head span:nth-child(4) { text-align:center; }
+.src { display:flex; gap:8px; align-items:flex-start; font-size:13.5px; margin-top:2px; }
+.src ha-icon { --mdc-icon-size:18px; color:var(--secondary-text-color); margin-top:1px; }
+.src.stale ha-icon { color:var(--warning-color, #ffa600); }
 .day .dn { font-size:15px; } .day.off .dn { color:var(--secondary-text-color); }
 .day.next .dn { font-weight:500; color:var(--primary-color); }
 .day input[type=time] { margin-left:0; } .day .free { grid-column:3 / 5; text-align:right; }
