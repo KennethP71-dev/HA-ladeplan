@@ -11,7 +11,7 @@ const DAYS = [
 ];
 const SOURCE_LABEL = { engang: "Kun næste ladning", ...Object.fromEntries(DAYS.map(([k, n]) => [k, n])) };
 const TARGETS = [30, 40, 50, 60, 70, 75, 80, 85, 90, 95, 100];
-const PANEL_VERSION = "0.10.2";
+const PANEL_VERSION = "0.10.3";
 
 const fmtTime = (iso) =>
   new Date(iso).toLocaleTimeString("da-DK", { hour: "2-digit", minute: "2-digit" });
@@ -208,14 +208,17 @@ class LadeplanPanel extends HTMLElement {
     const max = Math.max(...vals);
     const minI = vals.indexOf(Math.min(...vals)), maxI = vals.indexOf(max);
     const mean = vals.reduce((a, b) => a + b, 0) / vals.length;
-    // Billig/dyr i forhold til dagens gennemsnit (±10 %)
+    // Billig/dyr i forhold til dagens gennemsnit (±10 %) – vurderet pr. time, så en time har én farve
     const level = (p) => (p < mean * 0.9 ? "cheap" : p > mean * 1.1 ? "dear" : "mid");
+    const hourAvg = {};
+    slots.forEach((s) => { const k = s[0].slice(0, 13); (hourAvg[k] = hourAvg[k] || []).push(s[1]); });
+    const levelAt = (i) => { const a = hourAvg[slots[i][0].slice(0, 13)]; return level(a.reduce((x, y) => x + y, 0) / a.length); };
     const kr = (v) => v.toLocaleString("da-DK", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     const segs = (d.plan && d.mode === "smart" ? d.plan.segments : []).map(([a, b]) => [new Date(a).getTime(), new Date(b).getTime()]);
     const now = Date.now();
     const charging = (iso) => { const t = new Date(iso).getTime(); return segs.some(([a, b]) => t + 7.5 * 60e3 > a && t < b); };
     const curI = slots.findIndex((s) => { const t = new Date(s[0]).getTime(); return t <= now && now < t + 15 * 60e3; });
-    this._priceMeta = { slots, level, kr, charging };
+    this._priceMeta = { slots, level, levelAt, kr, charging };
     const sel = this._priceSel != null && this._priceSel < slots.length ? this._priceSel : curI >= 0 ? curI : minI;
     const tomorrowOk = days[1] && days[1].slots.length;
     // Rækker pr. time med fire kvarter-streger
@@ -235,7 +238,7 @@ class LadeplanPanel extends HTMLElement {
           const w = Math.max(2, p / max * 100);
           const nw = net != null ? Math.min(w, net / max * 100) : 0;
           const past = new Date(iso).getTime() + 15 * 60e3 <= now;
-          return `<div class="pq ${level(p)} ${past ? "past" : ""} ${fc ? "fc" : ""} ${i === sel ? "sel" : ""}" data-pi="${i}">
+          return `<div class="pq ${levelAt(i)} ${past ? "past" : ""} ${fc ? "fc" : ""} ${i === sel ? "sel" : ""}" data-pi="${i}">
             ${charging(iso) ? `<i class="pchg"></i>` : ""}<span class="pfill" style="width:${w}%"><span class="pnet" style="width:${w ? nw / w * 100 : 0}%"></span></span></div>`;
         }).join("")}</div>
         <span class="ph-r">${kr(avg)}</span>
@@ -254,6 +257,7 @@ class LadeplanPanel extends HTMLElement {
       <div class="legend"><span><i class="sw cheap"></i>Billig</span><span><i class="sw mid"></i>Middel</span><span><i class="sw dear"></i>Dyr</span>
         <span><i class="sw netc"></i>Nettarif</span>${segs.length ? `<span><i class="sw chg"></i>Ladning</span>` : ""}</div>
       <div class="muted small">Tryk på grafen – eller hold fingeren nede og træk – for at se prisen.</div>
+      ${day.sources && day.sources.length ? `<div class="muted small">Kilde: ${day.sources.map(esc).join(", ")}${day.slots.length < 48 ? " · timepriser" : " · kvarterpriser"}</div>` : ""}
     </div>`;
   }
 
@@ -265,8 +269,8 @@ class LadeplanPanel extends HTMLElement {
     const end = new Date(new Date(iso).getTime() + 15 * 60e3).toISOString();
     const names = { cheap: "Billig", mid: "Middel", dear: "Dyr" };
     return `<span class="pr-time">Kl. ${fmtTime(iso)}–${fmtTime(end)}</span>
-      <span class="pr-price ${m.level(p)}-t">${m.kr(p)} kr</span>
-      <span class="muted small">${names[m.level(p)]}${net != null ? ` · nettarif ${m.kr(net)} kr` : ""}${bandTxt ? ` (${bandTxt})` : ""}${fc ? " · prognose" : ""}${m.charging(iso) ? " · ⚡ planlagt ladning" : ""}</span>`;
+      <span class="pr-price ${m.levelAt(i)}-t">${m.kr(p)} kr</span>
+      <span class="muted small">${names[m.levelAt(i)]}${net != null ? ` · nettarif ${m.kr(net)} kr` : ""}${bandTxt ? ` (${bandTxt})` : ""}${fc ? " · prognose" : ""}${m.charging(iso) ? " · ⚡ planlagt ladning" : ""}</span>`;
   }
 
   _wirePrices() {
