@@ -15,7 +15,8 @@
           "power_sensors": "Power per phase (optional)",
           "view_name": "Extra charger – name (optional)",
           "view_power_sensors": "Extra charger – power per phase",
-          "view_energy_sensor": "Extra charger – energy meter"
+          "view_energy_sensor": "Extra charger – energy meter",
+          "net_entity": "Grid tariff (optional)"
         },
         "data_description": {
           "price_entities": "Sensors with today's and tomorrow's prices (prices attribute).",
@@ -28,7 +29,8 @@
           "power_sensors": "Power sensors for the charger, L1, L2, L3 – or one total. Shows charging speed and number of phases.",
           "view_name": "A charger only shown in the panel.",
           "view_power_sensors": "Power sensors L1, L2, L3.",
-          "view_energy_sensor": "Total kWh, used for today's energy."
+          "view_energy_sensor": "Total kWh, used for today's energy.",
+          "net_entity": "Grid tariff per 15 min, shown as the grey part of the bars."
         }
       }
     },
@@ -51,7 +53,8 @@
           "power_sensors": "Power per phase (optional)",
           "view_name": "Extra charger – name (optional)",
           "view_power_sensors": "Extra charger – power per phase",
-          "view_energy_sensor": "Extra charger – energy meter"
+          "view_energy_sensor": "Extra charger – energy meter",
+          "net_entity": "Grid tariff (optional)"
         },
         "data_description": {
           "price_entities": "Sensors with today's and tomorrow's prices (prices attribute).",
@@ -64,7 +67,8 @@
           "power_sensors": "Power sensors for the charger, L1, L2, L3 – or one total. Shows charging speed and number of phases.",
           "view_name": "A charger only shown in the panel.",
           "view_power_sensors": "Power sensors L1, L2, L3.",
-          "view_energy_sensor": "Total kWh, used for today's energy."
+          "view_energy_sensor": "Total kWh, used for today's energy.",
+          "net_entity": "Grid tariff per 15 min, shown as the grey part of the bars."
         }
       }
     }
