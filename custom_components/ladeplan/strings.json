@@ -15,7 +15,8 @@
           "power_sensors": "Effekt pr. fase (valgfri)",
           "view_name": "Ekstra lader – navn (valgfri)",
           "view_power_sensors": "Ekstra lader – effekt pr. fase",
-          "view_energy_sensor": "Ekstra lader – energimåler"
+          "view_energy_sensor": "Ekstra lader – energimåler",
+          "net_entity": "Nettarif (valgfri)"
         },
         "data_description": {
           "price_entities": "Sensorer med dagens og morgendagens priser (attributten prices). Strømligning: nuværende pris og 'tomorrow available'.",
@@ -28,7 +29,8 @@
           "power_sensors": "Effekt-sensorer for laderen i rækkefølgen L1, L2, L3 – eller én samlet. Viser ladehastighed og antal faser.",
           "view_name": "En lader, der kun vises i panelet (fx Clever), da den ikke kan styres.",
           "view_power_sensors": "Effekt-sensorer i rækkefølgen L1, L2, L3.",
-          "view_energy_sensor": "Samlet kWh, bruges til dagens forbrug."
+          "view_energy_sensor": "Samlet kWh, bruges til dagens forbrug.",
+          "net_entity": "Nettariffen pr. kvarter, vist som den grå del af søjlerne. Strømlignings 'distribution' bruges automatisk, hvis den findes."
         }
       }
     },
@@ -51,7 +53,8 @@
           "power_sensors": "Effekt pr. fase (valgfri)",
           "view_name": "Ekstra lader – navn (valgfri)",
           "view_power_sensors": "Ekstra lader – effekt pr. fase",
-          "view_energy_sensor": "Ekstra lader – energimåler"
+          "view_energy_sensor": "Ekstra lader – energimåler",
+          "net_entity": "Nettarif (valgfri)"
         },
         "data_description": {
           "price_entities": "Sensorer med dagens og morgendagens priser (attributten prices). Strømligning: nuværende pris og 'tomorrow available'.",
@@ -64,7 +67,8 @@
           "power_sensors": "Effekt-sensorer for laderen i rækkefølgen L1, L2, L3 – eller én samlet. Viser ladehastighed og antal faser.",
           "view_name": "En lader, der kun vises i panelet (fx Clever), da den ikke kan styres.",
           "view_power_sensors": "Effekt-sensorer i rækkefølgen L1, L2, L3.",
-          "view_energy_sensor": "Samlet kWh, bruges til dagens forbrug."
+          "view_energy_sensor": "Samlet kWh, bruges til dagens forbrug.",
+          "net_entity": "Nettariffen pr. kvarter, vist som den grå del af søjlerne. Strømlignings 'distribution' bruges automatisk, hvis den findes."
         }
       }
     }

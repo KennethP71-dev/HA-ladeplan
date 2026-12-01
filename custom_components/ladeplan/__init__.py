@@ -83,6 +83,7 @@ def _register_websocket(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_history)
     websocket_api.async_register_command(hass, ws_history_edit)
     websocket_api.async_register_command(hass, ws_csv)
+    websocket_api.async_register_command(hass, ws_prices)
 
 
 @websocket_api.websocket_command({vol.Required("type"): "ladeplan/state"})
@@ -189,3 +190,13 @@ def ws_csv(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg:
         connection.send_error(msg["id"], "not_loaded", "Ladeplan er ikke sat op")
         return
     connection.send_result(msg["id"], {"csv": ctrl.history_csv(msg.get("car"))})
+
+
+@websocket_api.websocket_command({vol.Required("type"): "ladeplan/prices"})
+@callback
+def ws_prices(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
+    ctrl = _controller(hass)
+    if ctrl is None:
+        connection.send_error(msg["id"], "not_loaded", "Ladeplan er ikke sat op")
+        return
+    connection.send_result(msg["id"], ctrl.day_prices())

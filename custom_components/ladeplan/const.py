@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 DOMAIN = "ladeplan"
-VERSION = "0.9.0"
+VERSION = "0.10.2"
 
 PANEL_URL = "ladeplan"
 STATIC_URL = "/ladeplan_static"
@@ -24,6 +24,18 @@ CONF_NOTIFY = "notify_service"
 CONF_SOC_SENSOR = "soc_sensor"
 CONF_LIMIT_SENSOR = "limit_sensor"
 CONF_POWER_SENSORS = "power_sensors"
+CONF_NET_ENTITY = "net_entity"  # nettarif pr. kvarter (fx Strømlignings distribution)
+
+# Tarifmodel 3.0 – tidsbåndene er de samme hos de fleste netselskaber
+LOAD_BANDS = [(0, 6, "lav"), (6, 17, "høj"), (17, 21, "spids"), (21, 24, "høj")]
+LOAD_LABELS = {"lav": "Lavlast (00–06)", "høj": "Højlast (06–17, 21–24)", "spids": "Spidslast (17–21)"}
+WINTER_MONTHS = (10, 11, 12, 1, 2, 3)  # vintertarif oktober–marts, sommertarif april–september
+# N1's nettarif for private (C-kunder) inkl. moms, kr/kWh. Kilde: N1's pressemeddelelse om vintertariffer
+# (vinter okt. 2026–mar. 2027, sommer apr.–sep. 2026). Bruges kun, når Strømligning ikke har tariffen for dagen.
+N1_TARIFF = {
+    "winter": {"lav": 0.11, "høj": 0.33, "spids": 0.99},
+    "summer": {"lav": 0.11, "høj": 0.16, "spids": 0.43},
+}
 
 # Ekstra lader, der kun vises (fx en lader uden åbent API)
 CONF_VIEW_NAME = "view_name"

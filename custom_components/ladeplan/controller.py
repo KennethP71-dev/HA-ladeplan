@@ -33,6 +33,7 @@ from .const import (
     CONF_PRICE_ENTITIES,
     CONF_LIMIT_SENSOR,
     CONF_POWER_SENSORS,
+    CONF_NET_ENTITY,
     CONF_VIEW_ENERGY,
     CONF_VIEW_NAME,
     CONF_VIEW_POWER,
@@ -64,6 +65,10 @@ from .const import (
     STORAGE_KEY,
     STORAGE_VERSION,
     VERSION,
+    LOAD_BANDS,
+    LOAD_LABELS,
+    N1_TARIFF,
+    WINTER_MONTHS,
 )
 from .planner import Plan, Slot, build_plan, next_deadline
 from .stats import car_stats, csv_rows, immediate_cost, today_key
@@ -210,6 +215,8 @@ class LadeplanController:
         watch = list(cfg.get(CONF_PRICE_ENTITIES, []))
         if cfg.get(CONF_FORECAST_ENTITY):
             watch.append(cfg[CONF_FORECAST_ENTITY])
+        if self._net_entity():
+            watch.append(self._net_entity())
         if watch:
             self._unsubs.append(
                 async_track_state_change_event(self.hass, watch, self._on_prices)
@@ -554,6 +561,48 @@ class LadeplanController:
             for s in self._read_slots(entity_id, False):
                 slots[s.start] = s  # rigtige priser overskriver prognoser
         self._slots = sorted(slots.values(), key=lambda s: s.start)
+        # Nettarif pr. kvarter (kendes typisk kun for i dag – samme tid på døgnet bruges i morgen)
+        self._net = {}
+        self._net_tod = {}
+        if self._net_entity():
+            for s in self._read_slots(self._net_entity(), False):
+                self._net[s.start] = s.price
+                self._net_tod[(s.start.hour, s.start.minute)] = s.price
+        self.price_rev = getattr(self, "price_rev", 0) + 1
+
+    def _net_entity(self) -> str | None:
+        entity = self.cfg.get(CONF_NET_ENTITY)
+        if entity:
+            return entity
+        guess = "sensor.stromligning_distribution_vat"
+        return guess if self.hass.states.get(guess) else None
+
+    def day_prices(self) -> dict[str, Any]:
+        """Alle kendte priser for i dag og i morgen, med nettarif, til prisgrafen."""
+        now = dt_util.now()
+        today = now.date()
+        days = []
+        for add, label in ((0, "I dag"), (1, "I morgen")):
+            day = today + timedelta(days=add)
+            rows = []
+            for s in self._slots:
+                if s.start.date() != day:
+                    continue
+                band = _load_band(s.start)
+                net = self._net.get(s.start)
+                if net is None and self._is_n1():
+                    season = "winter" if s.start.month in WINTER_MONTHS else "summer"
+                    net = N1_TARIFF[season][band]
+                if net is None:
+                    net = self._net_tod.get((s.start.hour, s.start.minute))
+                rows.append([s.start.isoformat(), round(s.price, 4),
+                             None if net is None else round(net, 4), s.forecast, band])
+            days.append({"date": day.isoformat(), "label": label, "slots": rows})
+        return {"days": days, "rev": self.price_rev, "bands": LOAD_LABELS}
+
+    def _is_n1(self) -> bool:
+        owner = self.hass.states.get("sensor.stromligning_net_owner")
+        return bool(owner and owner.state.upper().startswith("N1"))
 
     def _meter(self) -> float | None:
         entity = self.cfg.get(CONF_ENERGY_SENSOR)
@@ -1213,6 +1262,7 @@ class LadeplanController:
             "now": now.isoformat(),
             "version": VERSION,
             "history_rev": self.history.get("rev", 0),
+            "price_rev": getattr(self, "price_rev", 0),
             "monta": {
                 "enabled": self._monta_client() is not None,
                 "last": self.state.get("monta_last"),
@@ -1307,3 +1357,10 @@ def _explain_error(err: BaseException, on: bool) -> str:
     if "timeout" in text.lower() or "TimeoutError" in text:
         return "Monta svarede ikke i tide. Prøv igen om lidt."
     return f"Laderen svarede med en fejl: {chain[-1] if chain else err}"
+
+
+def _load_band(when: datetime) -> str:
+    for start, end, name in LOAD_BANDS:
+        if start <= when.hour < end:
+            return name
+    return "høj"

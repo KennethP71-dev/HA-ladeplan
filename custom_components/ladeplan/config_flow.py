@@ -19,6 +19,7 @@ from .const import (
     CONF_PLUGGED_SENSOR,
     CONF_POWER,
     CONF_PRICE_ENTITIES,
+    CONF_NET_ENTITY,
     CONF_VIEW_ENERGY,
     CONF_VIEW_NAME,
     CONF_VIEW_POWER,
@@ -51,6 +52,7 @@ def _suggestions(hass: HomeAssistant) -> dict[str, Any]:
     return {
         CONF_PRICE_ENTITIES: prices,
         CONF_FORECAST_ENTITY: _guess(hass, "sensor", "stromligning", "forecasts_vat"),
+        CONF_NET_ENTITY: _guess(hass, "sensor", "stromligning", "distribution_vat"),
         CONF_CHARGER_SWITCH: _guess(hass, "switch", "monta", "start_stop"),
         CONF_PLUGGED_SENSOR: _guess(hass, "binary_sensor", "monta", "cable_plugged_in"),
         CONF_ENERGY_SENSOR: None,
@@ -75,6 +77,9 @@ def _schema(values: dict[str, Any]) -> vol.Schema:
                 selector.EntitySelectorConfig(domain=["sensor", "binary_sensor"], multiple=True)
             ),
             vol.Optional(CONF_FORECAST_ENTITY, **opt(CONF_FORECAST_ENTITY)): selector.EntitySelector(
+                selector.EntitySelectorConfig(domain="sensor")
+            ),
+            vol.Optional(CONF_NET_ENTITY, **opt(CONF_NET_ENTITY)): selector.EntitySelector(
                 selector.EntitySelectorConfig(domain="sensor")
             ),
             vol.Required(CONF_CHARGER_SWITCH, **opt(CONF_CHARGER_SWITCH)): selector.EntitySelector(
