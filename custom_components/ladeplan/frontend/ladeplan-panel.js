@@ -11,7 +11,7 @@ const DAYS = [
 ];
 const SOURCE_LABEL = { engang: "Kun næste ladning", ...Object.fromEntries(DAYS.map(([k, n]) => [k, n])) };
 const TARGETS = [30, 40, 50, 60, 70, 75, 80, 85, 90, 95, 100];
-const PANEL_VERSION = "0.9.0";
+const PANEL_VERSION = "0.10.2";
 
 const fmtTime = (iso) =>
   new Date(iso).toLocaleTimeString("da-DK", { hour: "2-digit", minute: "2-digit" });
@@ -104,6 +104,7 @@ class LadeplanPanel extends HTMLElement {
       ${this._carChips(d)}
       ${this._hero(d)}
       ${this._atCharger(d) ? `${this._modes(d)}${this._commandCard(d)}${this._planCard(d)}` : this._notAtCharger(d)}
+      ${this._priceCard(d)}
       ${this._onceCard(d)}
       ${this._rulesCard(d)}
       ${this._statsCard(d)}
@@ -113,6 +114,7 @@ class LadeplanPanel extends HTMLElement {
     </div>${this._confirmSheet(d)}${this._carSheet(d)}`;
     this._wireMenu();
     this._wire();
+    this._wirePrices();
     clearTimeout(this._hideTimer);
     if (d.command) this._hideTimer = setTimeout(() => this._render(), 30000);
   }
@@ -179,6 +181,133 @@ class LadeplanPanel extends HTMLElement {
       <div class="muted">Planen følger ${d.plugged ? "bilen ved laderen" : "den sidst tilsluttede bil"}: ${esc(ac ? ac.name : "")}. Her kan du rette ${esc(vc.name)}s batteri og ugeplan.</div>
       ${d.plugged ? `<button id="make-active" data-car="${vc.id}">Det er ${esc(vc.name)}, der står ved laderen</button>` : ""}
     </div>`;
+  }
+
+  // ---------- elpriser ----------
+  _ensurePrices(d) {
+    if (this._pricesLoading || (this._prices && this._prices.rev === d.price_rev && this._prices.day === new Date().toDateString())) return;
+    this._pricesLoading = true;
+    this._hass.callWS({ type: "ladeplan/prices" }).then((res) => {
+      this._prices = { ...res, rev: d.price_rev, day: new Date().toDateString() };
+    }).catch(() => { this._prices = { days: [], rev: d.price_rev, day: new Date().toDateString() }; })
+      .finally(() => { this._pricesLoading = false; this._render(); });
+  }
+
+  _priceDay(d) {
+    const days = (this._prices && this._prices.days) || [];
+    const want = this._priceTab ?? 0;
+    return { days, day: days[want] && days[want].slots.length ? days[want] : days[0], idx: days[want] && days[want].slots.length ? want : 0 };
+  }
+
+  _priceCard(d) {
+    this._ensurePrices(d);
+    const { days, day, idx } = this._priceDay(d);
+    if (!day || !day.slots.length) return "";
+    const slots = day.slots;
+    const vals = slots.map((s) => s[1]);
+    const max = Math.max(...vals);
+    const minI = vals.indexOf(Math.min(...vals)), maxI = vals.indexOf(max);
+    const mean = vals.reduce((a, b) => a + b, 0) / vals.length;
+    // Billig/dyr i forhold til dagens gennemsnit (±10 %)
+    const level = (p) => (p < mean * 0.9 ? "cheap" : p > mean * 1.1 ? "dear" : "mid");
+    const kr = (v) => v.toLocaleString("da-DK", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    const segs = (d.plan && d.mode === "smart" ? d.plan.segments : []).map(([a, b]) => [new Date(a).getTime(), new Date(b).getTime()]);
+    const now = Date.now();
+    const charging = (iso) => { const t = new Date(iso).getTime(); return segs.some(([a, b]) => t + 7.5 * 60e3 > a && t < b); };
+    const curI = slots.findIndex((s) => { const t = new Date(s[0]).getTime(); return t <= now && now < t + 15 * 60e3; });
+    this._priceMeta = { slots, level, kr, charging };
+    const sel = this._priceSel != null && this._priceSel < slots.length ? this._priceSel : curI >= 0 ? curI : minI;
+    const tomorrowOk = days[1] && days[1].slots.length;
+    // Rækker pr. time med fire kvarter-streger
+    const hours = [];
+    slots.forEach((s, i) => {
+      const h = new Date(s[0]).getHours();
+      if (!hours.length || hours[hours.length - 1].h !== h) hours.push({ h, items: [] });
+      hours[hours.length - 1].items.push(i);
+    });
+    const rows = hours.map(({ h, items }) => {
+      const avg = items.reduce((a, i) => a + slots[i][1], 0) / items.length;
+      const isNow = items.includes(curI);
+      return `<div class="prow ${isNow ? "now" : ""}">
+        <span class="ph-l">${String(h).padStart(2, "0")}</span>
+        <div class="pbars">${items.map((i) => {
+          const [iso, p, net, fc] = slots[i];
+          const w = Math.max(2, p / max * 100);
+          const nw = net != null ? Math.min(w, net / max * 100) : 0;
+          const past = new Date(iso).getTime() + 15 * 60e3 <= now;
+          return `<div class="pq ${level(p)} ${past ? "past" : ""} ${fc ? "fc" : ""} ${i === sel ? "sel" : ""}" data-pi="${i}">
+            ${charging(iso) ? `<i class="pchg"></i>` : ""}<span class="pfill" style="width:${w}%"><span class="pnet" style="width:${w ? nw / w * 100 : 0}%"></span></span></div>`;
+        }).join("")}</div>
+        <span class="ph-r">${kr(avg)}</span>
+      </div>`;
+    }).join("");
+    return `<div class="card prices">
+      <div class="row between"><div class="h">Elpriser</div><div class="muted small">kr/kWh inkl. moms</div></div>
+      <div class="ptabs">${days.map((x, i) => `<button data-ptab="${i}" class="${i === idx ? "sel" : ""}" ${x.slots.length ? "" : "disabled"}>${x.label}${!x.slots.length ? " (ca. kl. 13)" : ""}</button>`).join("")}</div>
+      <div class="pstats">
+        <div><b>${kr(vals[minI])} kr</b><span class="muted small">kl. ${fmtTime(slots[minI][0])} <span class="cheap-t">▼</span></span></div>
+        <div><b>${kr(mean)} kr</b><span class="muted small">gennemsnit</span></div>
+        <div><b>${kr(max)} kr</b><span class="muted small">kl. ${fmtTime(slots[maxI][0])} <span class="dear-t">▲</span></span></div>
+      </div>
+      <div class="pread" id="pread">${this._priceReadout(sel)}</div>
+      <div class="pchart" id="pchart">${rows}</div>
+      <div class="legend"><span><i class="sw cheap"></i>Billig</span><span><i class="sw mid"></i>Middel</span><span><i class="sw dear"></i>Dyr</span>
+        <span><i class="sw netc"></i>Nettarif</span>${segs.length ? `<span><i class="sw chg"></i>Ladning</span>` : ""}</div>
+      <div class="muted small">Tryk på grafen – eller hold fingeren nede og træk – for at se prisen.</div>
+    </div>`;
+  }
+
+  _priceReadout(i) {
+    const m = this._priceMeta;
+    if (!m || !m.slots[i]) return "";
+    const [iso, p, net, fc, band] = m.slots[i];
+    const bandTxt = band && this._prices && this._prices.bands ? this._prices.bands[band] : null;
+    const end = new Date(new Date(iso).getTime() + 15 * 60e3).toISOString();
+    const names = { cheap: "Billig", mid: "Middel", dear: "Dyr" };
+    return `<span class="pr-time">Kl. ${fmtTime(iso)}–${fmtTime(end)}</span>
+      <span class="pr-price ${m.level(p)}-t">${m.kr(p)} kr</span>
+      <span class="muted small">${names[m.level(p)]}${net != null ? ` · nettarif ${m.kr(net)} kr` : ""}${bandTxt ? ` (${bandTxt})` : ""}${fc ? " · prognose" : ""}${m.charging(iso) ? " · ⚡ planlagt ladning" : ""}</span>`;
+  }
+
+  _wirePrices() {
+    const chart = this.shadowRoot.getElementById("pchart");
+    if (!chart) return;
+    const pick = (x, y) => {
+      const el = this.shadowRoot.elementFromPoint ? this.shadowRoot.elementFromPoint(x, y) : null;
+      const q = el && el.closest ? el.closest("[data-pi]") : null;
+      if (!q) return;
+      const i = Number(q.dataset.pi);
+      if (i === this._priceSel) return;
+      this._priceSel = i;
+      chart.querySelectorAll(".pq.sel").forEach((n) => n.classList.remove("sel"));
+      q.classList.add("sel");
+      const r = this.shadowRoot.getElementById("pread");
+      if (r) r.innerHTML = this._priceReadout(i);
+    };
+    // Mus/pen: klik og træk. Touch: tryk vælger; hold 250 ms og træk for at scrubbe uden at rulle siden.
+    chart.addEventListener("pointerdown", (e) => {
+      pick(e.clientX, e.clientY);
+      if (e.pointerType !== "touch") { this._busy = true; chart.setPointerCapture(e.pointerId); }
+    });
+    chart.addEventListener("pointermove", (e) => { if (this._busy && e.pointerType !== "touch") pick(e.clientX, e.clientY); });
+    const endMouse = () => { if (this._busy) { this._busy = false; } };
+    chart.addEventListener("pointerup", endMouse);
+    chart.addEventListener("pointercancel", endMouse);
+    let hold = null, scrubbing = false;
+    chart.addEventListener("touchstart", (e) => {
+      const t = e.touches[0];
+      hold = setTimeout(() => { scrubbing = true; this._busy = true; pick(t.clientX, t.clientY); chart.classList.add("scrub"); }, 250);
+    }, { passive: true });
+    chart.addEventListener("touchmove", (e) => {
+      if (scrubbing) { e.preventDefault(); const t = e.touches[0]; pick(t.clientX, t.clientY); }
+      else { clearTimeout(hold); }
+    }, { passive: false });
+    const endTouch = () => { clearTimeout(hold); if (scrubbing) { scrubbing = false; this._busy = false; chart.classList.remove("scrub"); } };
+    chart.addEventListener("touchend", endTouch);
+    chart.addEventListener("touchcancel", endTouch);
+    this.shadowRoot.querySelectorAll("[data-ptab]").forEach((b) => b.addEventListener("click", () => {
+      this._priceTab = Number(b.dataset.ptab); this._priceSel = null; this._render(true);
+    }));
   }
 
   // ---------- statistik ----------
@@ -564,7 +693,6 @@ class LadeplanPanel extends HTMLElement {
       <div class="muted">${sub}</div>
       <div class="muted">Klar ${fmtDay(p.deadline)} kl. ${fmtTime(p.deadline)} med ${p.target} %</div>
       ${notes.map((n) => `<div class="note">${n}</div>`).join("")}
-      ${this._chart(d)}
     </div>`;
   }
 
@@ -890,6 +1018,32 @@ button.chip.add { padding:8px 10px; } button.chip.add ha-icon { --mdc-icon-size:
 .mline { display:flex; align-items:center; gap:6px; font-size:13px; color:var(--secondary-text-color); }
 .mline ha-icon { --mdc-icon-size:18px; } .mline.good { color:var(--lp-on); }
 .spin { animation:spin 1s linear infinite; }
+.ptabs { display:grid; grid-template-columns:1fr 1fr; gap:6px; }
+.ptabs button { padding:8px; color:var(--secondary-text-color); }
+.ptabs button.sel { border:2px solid var(--primary-color); color:var(--primary-color); background:rgba(var(--rgb-primary-color, 3,169,244), .08); }
+.ptabs button:disabled { opacity:.5; }
+.pstats { display:grid; grid-template-columns:repeat(3, 1fr); gap:6px; text-align:center; }
+.pstats > div { display:flex; flex-direction:column; } .pstats b { font-size:17px; }
+.cheap-t { color:var(--lp-on); } .mid-t { color:var(--warning-color, #ffa600); } .dear-t { color:var(--error-color, #db4437); }
+.pread { position:sticky; top:calc(var(--header-height, 56px) + env(safe-area-inset-top, 0px)); z-index:2; display:grid; grid-template-columns:1fr auto; gap:0 8px;
+  align-items:center; padding:8px 10px; border-radius:10px; background:var(--secondary-background-color, rgba(127,127,127,.1)); }
+.pread .pr-price { font-size:20px; font-weight:500; justify-self:end; } .pread .muted { grid-column:1 / -1; }
+.pchart { display:flex; flex-direction:column; user-select:none; -webkit-user-select:none; -webkit-touch-callout:none; cursor:crosshair; }
+.pchart.scrub { outline:2px solid var(--primary-color); outline-offset:2px; border-radius:6px; }
+.prow { display:grid; grid-template-columns:22px 1fr 40px; gap:8px; align-items:center; padding:1px 0; }
+.prow .ph-l, .prow .ph-r { font-size:12px; color:var(--secondary-text-color); font-variant-numeric:tabular-nums; }
+.prow .ph-r { text-align:right; } .prow.now .ph-l { color:var(--primary-color); font-weight:600; }
+.pbars { display:flex; flex-direction:column; gap:0; }
+.pq { position:relative; height:4px; display:flex; align-items:center; padding:2px 0; }
+.pq .pfill { display:block; height:4px; border-radius:2px; overflow:hidden; }
+.pq .pnet { display:block; height:100%; background:rgba(0,0,0,.28); }
+.pq.cheap .pfill { background:var(--lp-on); } .pq.mid .pfill { background:var(--warning-color, #ffa600); } .pq.dear .pfill { background:var(--error-color, #db4437); }
+.pq.past .pfill { opacity:.3; } .pq.fc .pfill { opacity:.55; }
+.pq.sel .pfill { outline:2px solid var(--primary-text-color); outline-offset:1px; }
+.pchg { position:absolute; left:-6px; top:0; bottom:0; width:3px; border-radius:2px; background:var(--primary-color); }
+.sw.cheap { background:var(--lp-on); } .sw.mid { background:var(--warning-color, #ffa600); } .sw.dear { background:var(--error-color, #db4437); }
+.sw.netc { background:#555; } .sw.chg { background:var(--primary-color); }
+.legend { flex-wrap:wrap; }
 .ask-text { font-weight:500; margin-top:4px; }
 input[type=range] { flex:1; width:100%; accent-color:var(--primary-color); min-height:32px; }
 input[type=time] { font:inherit; color:inherit; background:var(--secondary-background-color, transparent); border:1px solid var(--divider-color);
@@ -918,8 +1072,14 @@ button.primary { background:var(--primary-color); color:var(--text-primary-color
 label { display:flex; align-items:center; justify-content:space-between; font-size:14px; gap:8px; }
 .tgt { display:grid; grid-template-columns:auto 1fr; } .tgt input { grid-column:1 / -1; }
 .foot { text-align:center; font-size:12.5px; color:var(--secondary-text-color); } .foot a { color:var(--primary-color); }
-.day { display:grid; grid-template-columns:auto 1fr 96px 84px; align-items:center; gap:8px; padding:8px 0; border-top:1px solid var(--divider-color); }
-.day input[type=time], .day select { width:100%; box-sizing:border-box; }
+.day { display:grid; grid-template-columns:auto minmax(0, 1fr) 84px 76px; align-items:center; gap:8px; padding:8px 0; border-top:1px solid var(--divider-color); }
+.day .dn { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+/* iOS giver tidsfelter en fast indbygget bredde – fjern den, så feltet holder sig i sin kolonne */
+.day input[type=time], .day select { width:100%; min-width:0; max-width:100%; box-sizing:border-box; margin:0; }
+.day input[type=time] { -webkit-appearance:none; appearance:none; display:block; padding:6px 4px; text-align:center; font-variant-numeric:tabular-nums; }
+.day input[type=time]::-webkit-date-and-time-value { text-align:center; margin:0; }
+.day input[type=time]::-webkit-calendar-picker-indicator { display:none; }
+@media (max-width: 380px) { .day { grid-template-columns:auto minmax(0, 1fr) 74px 70px; gap:6px; } .day input[type=time], .day select { font-size:14px; } }
 .day.head { border-top:none; padding:2px 0 0; font-size:12.5px; color:var(--secondary-text-color); }
 .day.head span:nth-child(3), .day.head span:nth-child(4) { text-align:center; }
 .src { display:flex; gap:8px; align-items:flex-start; font-size:13.5px; margin-top:2px; }
