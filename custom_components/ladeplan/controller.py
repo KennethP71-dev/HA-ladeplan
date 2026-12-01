@@ -553,14 +553,29 @@ class LadeplanController:
 
     def _load_prices(self) -> None:
         cfg = self.cfg
-        slots: dict[datetime, Slot] = {}
+        # Én kilde pr. dag: den prissensor med den fineste opløsning (flest perioder) vinder,
+        # så kvarterpriser (Strømligning) aldrig blandes med timepriser (fx Energi Data Service).
+        # Ved lige mange vinder den første i listen. Prognoser bruges kun på dage uden rigtige priser.
+        kept: list[Slot] = []
+        self._price_sources: dict[str, set[str]] = {}
+        by_day: dict[str, list[tuple[int, int, str, list[Slot]]]] = {}
+        for order, entity_id in enumerate(cfg.get(CONF_PRICE_ENTITIES, [])):
+            per_day: dict[str, list[Slot]] = {}
+            for s in self._read_slots(entity_id, False):
+                per_day.setdefault(s.start.date().isoformat(), []).append(s)
+            for day, items in per_day.items():
+                by_day.setdefault(day, []).append((-len(items), order, entity_id, items))
+        for day, options in by_day.items():
+            _, _, entity_id, items = sorted(options, key=lambda o: (o[0], o[1]))[0]
+            kept.extend(items)
+            self._price_sources[day] = {entity_id}
         if cfg.get(CONF_FORECAST_ENTITY):
             for s in self._read_slots(cfg[CONF_FORECAST_ENTITY], True):
-                slots[s.start] = s
-        for entity_id in cfg.get(CONF_PRICE_ENTITIES, []):
-            for s in self._read_slots(entity_id, False):
-                slots[s.start] = s  # rigtige priser overskriver prognoser
-        self._slots = sorted(slots.values(), key=lambda s: s.start)
+                day = s.start.date().isoformat()
+                if day not in by_day:
+                    kept.append(s)
+                    self._price_sources.setdefault(day, set()).add(cfg[CONF_FORECAST_ENTITY])
+        self._slots = sorted(kept, key=lambda s: s.start)
         # Nettarif pr. kvarter (kendes typisk kun for i dag – samme tid på døgnet bruges i morgen)
         self._net = {}
         self._net_tod = {}
@@ -597,7 +612,12 @@ class LadeplanController:
                     net = self._net_tod.get((s.start.hour, s.start.minute))
                 rows.append([s.start.isoformat(), round(s.price, 4),
                              None if net is None else round(net, 4), s.forecast, band])
-            days.append({"date": day.isoformat(), "label": label, "slots": rows})
+            src = sorted(getattr(self, "_price_sources", {}).get(day.isoformat(), set()))
+            names = []
+            for e in src:
+                st = self.hass.states.get(e)
+                names.append(st.name if st else e)
+            days.append({"date": day.isoformat(), "label": label, "slots": rows, "sources": names})
         return {"days": days, "rev": self.price_rev, "bands": LOAD_LABELS}
 
     def _is_n1(self) -> bool:

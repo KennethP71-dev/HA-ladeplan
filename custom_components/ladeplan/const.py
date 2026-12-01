@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 DOMAIN = "ladeplan"
-VERSION = "0.10.2"
+VERSION = "0.10.3"
 
 PANEL_URL = "ladeplan"
 STATIC_URL = "/ladeplan_static"
